@@ -96,7 +96,7 @@ class TestVTubeController:
     @pytest.mark.asyncio
     async def test_connect_vtube_closed(self):
         """Connect não dá crash quando VTube Studio está fechado."""
-        controller = VTubeController(port=8001)
+        controller = VTubeController(port=59999)
         await controller.connect()
 
         # Sem VTube aberto, deve ficar desconectado sem exceção
@@ -114,14 +114,18 @@ class TestVTubeController:
 # ── Testes da tool change_expression ──────────────────────────────────
 
 
+@pytest.fixture
+def avatar_desligado(monkeypatch):
+    """Desliga o avatar só durante o teste, sem depender do config.yaml."""
+    monkeypatch.setitem(carregar_config()["avatar"], "enabled", False)
+
+
+@pytest.mark.usefixtures("avatar_desligado")
 class TestChangeExpressionTool:
     """Testes para a tool change_expression."""
 
     def test_avatar_disabled_returns_message(self):
         """Com avatar desabilitado, retorna mensagem informativa."""
-        config = carregar_config()
-        assert config.get("avatar", {}).get("enabled") is False
-
         result = change_expression("alegria")
         assert result == "Avatar desabilitado no config.yaml"
 
@@ -135,6 +139,7 @@ class TestChangeExpressionTool:
 # ── Teste de integração do pipeline ───────────────────────────────────
 
 
+@pytest.mark.usefixtures("avatar_desligado")
 class TestPipelineIntegration:
     """Testes de integração do pipeline com avatar desabilitado."""
 

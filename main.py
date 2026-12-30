@@ -6,7 +6,6 @@ Ponto de entrada principal do sistema.
 
 from __future__ import annotations
 
-import atexit
 import logging
 import os
 import signal
@@ -45,7 +44,7 @@ def warmup_modelos(config: dict) -> dict:
     total_etapas = 4
     inicio = time.perf_counter()
 
-    print(f"\n  [1/{total_etapas}] Carregando WhisperX STT...", end=" ", flush=True)
+    print(f"\n  [1/{total_etapas}] Carregando Whisper STT...", end=" ", flush=True)
     t0 = time.perf_counter()
     from core.stt.transcriber import WhisperTranscriber
 
@@ -109,9 +108,9 @@ def exibir_banner(config: dict) -> None:
     nome_tts = "TTS (Edge Neural pt-BR)" if provider_tts == "edge" else "TTS (Kokoro)"
 
     modulos = {
-        "STT (WhisperX)": True,
+        "STT (Whisper)": True,
         nome_tts: True,
-        "LLM (Gemini)": True,
+        "LLM": True,
         "Memoria (ChromaDB)": config.get("memory", {}).get("enabled", True),
         "Tools (Function Calling)": True,
         "Visao (Gemini Vision)": config.get("vision", {}).get("enabled", True),
@@ -125,14 +124,14 @@ def exibir_banner(config: dict) -> None:
     if provider_llm == "ollama":
         modelo_llm = f"Ollama ({config_llm.get('ollama_model', 'llama3')})"
     else:
-        modelo_llm = f"Gemini ({config_llm.get('gemini_model', 'gemini-1.5-flash')})"
+        modelo_llm = f"Gemini ({config_llm.get('gemini_model', 'gemini-3.5-flash-lite')})"
 
     modelo_stt = config.get("stt", {}).get("model_name", "small")
     modo_visao = config.get("vision", {}).get("mode", "manual")
     descricao_tts = (
         f"Edge ({config_tts.get('edge_voice', 'pt-BR-FranciscaNeural')})"
         if provider_tts == "edge"
-        else f"Kokoro ({config_tts.get('kokoro_voice', config_tts.get('voice', 'pf_dora'))})"
+        else f"Kokoro ({config_tts.get('kokoro_voice', 'pf_dora')})"
     )
 
     print()
@@ -145,72 +144,19 @@ def exibir_banner(config: dict) -> None:
         print(f"  [{status}] {nome}")
     print("-" * 60)
     print(f"  Modelo LLM: {modelo_llm}")
-    print(f"  Modelo STT: whisperx/{modelo_stt}")
+    print(f"  Modelo STT: whisper/{modelo_stt}")
     print(f"  TTS ativo:  {descricao_tts}")
     print(f"  Visao:      modo {modo_visao}")
-    print("  Dashboard:  http://localhost:8000")
+    porta = config.get("dashboard", {}).get("port", 8000)
+    print(f"  Dashboard:  http://localhost:{porta}")
     print("  Pressione Ctrl+C para encerrar")
     print("=" * 60)
     print()
 
 
-class GracefulShutdown:
-    """Gerencia o encerramento seguro do sistema."""
-
-    def __init__(self) -> None:
-        self._pipeline = None
-        self._encerrado = False
-
-    def registrar_pipeline(self, pipeline) -> None:
-        """Registra o pipeline para encerramento."""
-        self._pipeline = pipeline
-
-    def encerrar(self, signum=None, frame=None) -> None:
-        """Executa o desligamento gracioso."""
-        if self._encerrado:
-            return
-        self._encerrado = True
-
-        ts = datetime.now().strftime("%H:%M:%S")
-        print(f"\n\n[{ts}] Iniciando desligamento gracioso...")
-
-        if self._pipeline:
-            try:
-                self._pipeline.microfone.encerrar()
-                print(f"[{ts}] Microfone encerrado")
-            except Exception as exc:
-                print(f"[{ts}] Microfone: {exc}")
-
-        if self._pipeline and self._pipeline.memoria.enabled:
-            try:
-                print(f"[{ts}] Memorias salvas ({self._pipeline.memoria.count()} total)")
-            except Exception as exc:
-                print(f"[{ts}] Memorias: {exc}")
-
-        if self._pipeline and self._pipeline.vtube and self._pipeline.vtube.connected:
-            try:
-                import asyncio
-
-                loop = asyncio.new_event_loop()
-                loop.run_until_complete(self._pipeline.vtube.disconnect())
-                loop.close()
-                print(f"[{ts}] VTube Studio desconectado")
-            except Exception as exc:
-                print(f"[{ts}] VTube Studio: {exc}")
-
-        try:
-            from dashboard.events import NinaState, event_bus
-
-            event_bus.set_state(NinaState.IDLE)
-            print(f"[{ts}] Dashboard notificado")
-        except Exception:
-            pass
-
-        print(f"[{ts}] Nina desligando. Ate logo!")
-        print()
-
-
-_shutdown = GracefulShutdown()
+def _encerrar_por_sinal(signum, frame) -> None:
+    """Trata SIGTERM como Ctrl+C, para usar o mesmo encerramento."""
+    raise KeyboardInterrupt
 
 
 def main() -> None:
@@ -219,38 +165,33 @@ def main() -> None:
     nivel_log = config.get("general", {}).get("log_level", "INFO")
     configurar_logging(nivel_log)
 
-    print("  Inicializando Nina IA...")
-    componentes = warmup_modelos(config)
-    exibir_banner(config)
-
-    signal.signal(signal.SIGINT, _shutdown.encerrar)
-    signal.signal(signal.SIGTERM, _shutdown.encerrar)
-    atexit.register(_shutdown.encerrar)
-
-    from dashboard.api import start_dashboard
-
-    start_dashboard(host="0.0.0.0", port=8000)
+    # O Ctrl+C fica com o asyncio, que cancela o pipeline e libera os recursos.
+    signal.signal(signal.SIGTERM, _encerrar_por_sinal)
 
     try:
+        print("  Inicializando Nina IA...")
+        componentes = warmup_modelos(config)
+        exibir_banner(config)
+
         from core.pipeline import NinaPipeline
+        from dashboard.api import start_dashboard
+
+        config_dashboard = config.get("dashboard", {})
+        start_dashboard(
+            host=config_dashboard.get("host", "127.0.0.1"),
+            port=config_dashboard.get("port", 8000),
+        )
 
         pipeline = NinaPipeline()
-
-        if "transcritor" in componentes:
-            pipeline.transcritor = componentes["transcritor"]
-        if "microfone" in componentes:
-            pipeline.microfone = componentes["microfone"]
-        if "sintetizador" in componentes:
-            pipeline.sintetizador = componentes["sintetizador"]
-
-        _shutdown.registrar_pipeline(pipeline)
+        pipeline.transcritor = componentes["transcritor"]
+        pipeline.microfone = componentes["microfone"]
+        pipeline.sintetizador = componentes["sintetizador"]
         pipeline.executar_sync()
 
     except KeyboardInterrupt:
-        _shutdown.encerrar()
+        print(f"\n[{datetime.now():%H:%M:%S}] Nina desligando. Ate logo!")
     except Exception as exc:
-        logging.error("Erro fatal: %s", exc)
-        _shutdown.encerrar()
+        logging.exception("Erro fatal: %s", exc)
         sys.exit(1)
 
 

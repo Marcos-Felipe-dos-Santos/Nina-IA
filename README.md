@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/python-3.10+-blue?logo=python&logoColor=white" alt="Python">
+  <img src="https://img.shields.io/badge/python-3.12--3.14-blue?logo=python&logoColor=white" alt="Python">
   <img src="https://img.shields.io/badge/LLM-Gemini_&_Ollama-4285F4?logo=google&logoColor=white" alt="LLMs">
   <img src="https://img.shields.io/badge/license-MIT-green" alt="License">
   <img src="https://img.shields.io/badge/status-active-success" alt="Status">
@@ -33,9 +33,9 @@
 
 | Feature | Technology | Status |
 |---------|-----------|--------|
-| 🎤 Voice Input (STT) | WhisperX + silero-vad | ✅ |
-| 🔊 Voice Output (TTS) | Kokoro TTS (pt-BR) | ✅ |
-| 🧠 AI Reasoning | Google Gemini 2.0 Flash / **Ollama** (Llama 3) | ✅ |
+| 🎤 Voice Input (STT) | faster-whisper + silero-vad | ✅ |
+| 🔊 Voice Output (TTS) | Edge TTS (online) + Kokoro (offline) | ✅ |
+| 🧠 AI Reasoning | Google Gemini 3.5 Flash-Lite / **Ollama** (Llama 3) | ✅ |
 | 📚 Long-term Memory | ChromaDB + sentence-transformers (RAG) | ✅ |
 | 🔧 Tool Calling | Native function calling for AI Agent actions | ✅ |
 | 💻 System Mastery | Opens apps, web searches, checks time/date | ✅ |
@@ -51,7 +51,7 @@
 ┌────────────────────────────────────────────────────────────┐
 │                      Nina IA Pipeline                       │
 │                                                            │
-│  🎤 Microfone ──▶ VAD (silero) ──▶ STT (WhisperX)         │
+│  🎤 Microfone ──▶ VAD (silero) ──▶ STT (faster-whisper)         │
 │        │                                                   │
 │        ▼                                                   │
 │  📚 Busca Semântica (ChromaDB + sentence-transformers)    │
@@ -67,7 +67,7 @@
 │  💾 Salvar Memória (ChromaDB)                             │
 │        │                                                   │
 │        ▼                                                   │
-│  🔊 Sintetização de Voz (Kokoro TTS pt-BR)                 │
+│  🔊 Sintetização de Voz (Edge TTS / Kokoro)                 │
 │                                                            │
 │  📡 EventBus ──────▶ 🌐 Dashboard (FastAPI / WebSocket)   │
 └────────────────────────────────────────────────────────────┘
@@ -76,8 +76,8 @@
 > **Tech Highlights:**
 > - **Gemini API** for cloud reasoning & multimodal vision.
 > - **Llama 3 via Ollama** for offline, local fallback reasoning.
-> - **WhisperX** for lightning-fast speech recognition.
-> - **Kokoro TTS** for natural Brazilian Portuguese voice.
+> - **faster-whisper** for lightning-fast speech recognition.
+> - **Edge TTS** (online) with **Kokoro** as the local fallback voice.
 > - **ChromaDB + sentence-transformers** for vectorized memory retrieval.
 > - **FastAPI** for real-time WebSocket dashboarding.
 
@@ -92,16 +92,14 @@
 | **GPU** | — | **NVIDIA RTX 3060 / 4060 Ti** (CUDA) |
 | **Storage** | 5 GB free | 20 GB free (SSD) |
 
-> **Note**: An NVIDIA GPU (RTX series recommended) is heavily suggested to achieve near-instant STT conversions using WhisperX and to run local Ollama models with no latency.
+> **Note**: An NVIDIA GPU (RTX series recommended) is heavily suggested to achieve near-instant STT conversions using faster-whisper and to run local Ollama models with no latency.
 
 ---
 
 ## 🚀 Installation & Setup
 
 ### 1. Prerequisites
-- **Python 3.10+**
-- **FFmpeg** — Add to PATH ([download](https://ffmpeg.org/download.html))
-- **espeak-ng** — Required by Kokoro TTS ([download](https://github.com/espeak-ng/espeak-ng/releases))
+- **Python 3.12 a 3.14**
 - *(Optional)* **Ollama** — Download at [ollama.com](https://ollama.com/download), install, and run `ollama pull llama3`.
 
 ### 2. Environment Setup
@@ -114,7 +112,8 @@ python -m venv venv
 .\venv\Scripts\activate    # No Windows
 
 # Instale os requerimentos do projeto
-pip install -r requirements.txt
+pip install uv
+uv pip install --torch-backend cu128 -r requirements.txt   # sem placa NVIDIA: --torch-backend cpu
 ```
 
 > **Windows users:** run `install.bat` for guided dependency installation with CUDA support.
@@ -149,7 +148,7 @@ A Nina possui integração visual direta com o **VTube Studio** via WebSocket (p
 
 ### Como configurar:
 1. Abra o VTube Studio e vá em **Settings** → **Plugins** → **Enable Plugin API**.
-2. No VTube Studio, crie as "Hotkeys" com os mesmos nomes definidos no `config.yaml` (Ex: "Sorrir", "Triste", "Surpresa").
+2. No VTube Studio, crie as "Hotkeys" com os mesmos nomes definidos no `config.yaml` (o padrão usa as da Akari, modelo que já vem com o programa).
 3. Habilite na configuração editando o arquivo `config.yaml`:
    ```yaml
    avatar:

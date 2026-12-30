@@ -41,7 +41,9 @@ class NinaLLM:
         config_llm = obter_secao("llm")
 
         self.provider: str = os.environ.get("LLM_PROVIDER", config_llm.get("provider", "gemini")).lower()
-        self.gemini_model: str = config_llm.get("gemini_model", config_llm.get("model", "gemini-1.5-flash"))
+        self.gemini_model: str = config_llm.get("gemini_model", "gemini-3.5-flash-lite")
+        self.gemini_fallback_model: Optional[str] = config_llm.get("gemini_fallback_model")
+        self.timeout_seconds: float = config_llm.get("timeout_seconds", 15)
         self.ollama_model: str = config_llm.get("ollama_model", "llama3")
         self.ollama_url: str = config_llm.get("ollama_url", "http://localhost:11434")
 
@@ -49,6 +51,7 @@ class NinaLLM:
 
         self.temperature: float = config_llm.get("temperature", 0.7)
         self.max_tokens: int = config_llm.get("max_tokens", 1024)
+        self.thinking_level: Optional[str] = config_llm.get("thinking_level")
         self.max_history: int = config_llm.get("max_history", 20)
         self.max_retries: int = config_llm.get("max_retries", 3)
         self.streaming: bool = config_llm.get("streaming", True)
@@ -178,7 +181,14 @@ class NinaLLM:
             "system_instruction": self.system_prompt if self.system_prompt else None,
             "temperature": self.temperature,
             "max_output_tokens": self.max_tokens,
+            "http_options": types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
         }
+
+        # O raciocínio do modelo também consome max_output_tokens.
+        if self.thinking_level:
+            config_params["thinking_config"] = types.ThinkingConfig(
+                thinking_level=self.thinking_level
+            )
 
         # Adicionar tools se configuradas
         if self._tools:
@@ -220,7 +230,13 @@ class NinaLLM:
 
         ultimo_erro: Optional[Exception] = None
 
+        modelo_principal = self.model
+
         for tentativa in range(1, self.max_retries + 1):
+            # Modelo sobrecarregado ou fora do ar: as novas tentativas usam o reserva.
+            if tentativa > 1 and self.provider == "gemini" and self.gemini_fallback_model:
+                self.model = self.gemini_fallback_model
+
             try:
                 if self.provider == "ollama":
                     resposta = await self._ask_ollama(prompt, tentativa)
@@ -252,12 +268,16 @@ class NinaLLM:
             except Exception as e:
                 ultimo_erro = e
                 logger.warning(
-                    f"Tentativa {tentativa}/{self.max_retries} falhou: {e}"
+                    f"Tentativa {tentativa}/{self.max_retries} "
+                    f"({self.model}) falhou: {e!r}"
                 )
                 if tentativa < self.max_retries:
                     espera = 2 ** (tentativa - 1)
                     logger.info(f"Aguardando {espera}s antes de tentar novamente...")
                     await asyncio.sleep(espera)
+
+            finally:
+                self.model = modelo_principal
 
         # Restaurar histórico se era externo
         if historico_anterior is not None:

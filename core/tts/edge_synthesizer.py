@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Optional, Sequence
@@ -46,6 +47,7 @@ class EdgeTTSSynthesizer:
         self.output_path: Path = _TEMP_DIR / "tts_output.mp3"
         self._dispositivo_virtual: Optional[int] = None
         self._virtual_checado = False
+        self._parar = threading.Event()
 
         _TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -166,7 +168,12 @@ class EdgeTTSSynthesizer:
             dtype="float32",
             device=device,
         ) as stream:
-            stream.write(audio_saida)
+            # Em blocos, para que parar() interrompa a fala rapidamente.
+            for inicio in range(0, len(audio_saida), 2048):
+                if self._parar.is_set():
+                    stream.abort()
+                    return
+                stream.write(audio_saida[inicio : inicio + 2048])
 
     async def _reproduzir_dual(self, audio: np.ndarray, sample_rate: int) -> None:
         """Reproduz no dispositivo principal e no VB-Audio em paralelo."""
@@ -200,8 +207,13 @@ class EdgeTTSSynthesizer:
         await self._reproduzir_dual(audio, sample_rate)
         return latencia_ms
 
+    def parar(self) -> None:
+        """Interrompe a reprodução em andamento."""
+        self._parar.set()
+
     def sintetizar_e_reproduzir(self, texto: str) -> float:
         """Sintetiza o texto e retorna a latencia da etapa de geracao."""
+        self._parar.clear()
         try:
             return asyncio.run(self._sintetizar_e_reproduzir_async(texto))
         finally:

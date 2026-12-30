@@ -186,7 +186,7 @@ class TestVTubeControllerPolish:
 
         controller = VTubeController(port=8001)
         assert "alegria" in controller.expressions
-        assert controller.expressions["alegria"] == "Sorrir"
+        assert controller.expressions == carregar_config()["avatar"]["expressions"]
 
     @pytest.mark.asyncio
     async def test_disconnect_not_connected(self):

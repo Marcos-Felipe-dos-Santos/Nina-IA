@@ -1,3 +1,6 @@
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+# As funcoes teste_* dos scripts test_fase*.py usam microfone e alto-falante:
+# rodam so quando o script e executado diretamente.
+python_functions = ["test_*"]

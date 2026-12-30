@@ -1,11 +1,9 @@
-import pyaudio
+"""Lista os microfones disponíveis para usar em stt.device_index."""
 
-p = pyaudio.PyAudio()
-print("Dispositivos de entrada disponíveis:")
-for i in range(p.get_device_count()):
-    d = p.get_device_info_by_index(i)
-    if d["maxInputChannels"] > 0:
-        nome = d["name"]
-        canais = d["maxInputChannels"]
-        print(f"  [{i}] {nome} — canais: {canais}")
-p.terminate()
+import sounddevice as sd
+
+if __name__ == "__main__":
+    print("Dispositivos de entrada disponíveis:")
+    for indice, dispositivo in enumerate(sd.query_devices()):
+        if dispositivo["max_input_channels"] > 0:
+            print(f"  [{indice}] {dispositivo['name']}")

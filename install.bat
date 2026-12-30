@@ -5,22 +5,23 @@ echo   Nina IA - Instalador de Dependencias
 echo ============================================
 echo.
 
-echo [1/5] Criando venv...
+echo [1/4] Criando venv...
 python -m venv venv
 call venv\Scripts\activate
 
-echo [2/5] Instalando PyTorch com CUDA 12.1...
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+echo [2/4] Instalando o instalador uv...
+python -m pip install uv
 
-echo [3/5] Instalando PyAudio...
-pip install pipwin
-pipwin install pyaudio
+echo [3/4] Instalando dependencias com PyTorch CUDA 12.8...
+uv pip install --torch-backend cu128 -r requirements.txt
+if errorlevel 1 (
+    echo A instalacao falhou. Veja a mensagem acima.
+    pause
+    exit /b 1
+)
 
-echo [4/5] Instalando dependencias do projeto...
-pip install -r requirements.txt
-
-echo [5/5] Configurando ambiente...
-copy .env.example .env
+echo [4/4] Configurando ambiente...
+if not exist .env copy .env.example .env
 echo.
 echo ============================================
 echo   Instalacao concluida!

@@ -38,10 +38,8 @@ Thank you for your interest in contributing to **Nina IA**! This guide explains 
 
 ### Prerequisites
 
-- Python 3.10+
-- FFmpeg (added to PATH)
-- espeak-ng (required by Kokoro TTS)
-- NVIDIA GPU (recommended for WhisperX)
+- Python 3.12 to 3.14
+- NVIDIA GPU (recommended for faster-whisper)
 
 ### Environment
 
@@ -52,7 +50,8 @@ python -m venv venv
 source venv/bin/activate   # Linux/macOS
 
 # Install dependencies
-pip install -r requirements.txt
+pip install uv
+uv pip install --torch-backend cu128 -r requirements.txt   # without NVIDIA: --torch-backend cpu
 
 # Copy environment template
 copy .env.example .env     # Windows
@@ -114,10 +113,10 @@ python -m pytest tests/test_optimizations.py -v    # Performance & architecture
 
 # Run standalone test scripts
 python tests/test_fase3.py    # ChromaDB memory (requires sentence-transformers)
-python tests/test_fase4.py    # Tool calling (requires duckduckgo-search)
+python tests/test_fase4.py    # Tool calling (requires ddgs)
 ```
 
-> **Note:** Some tests require hardware (GPU for WhisperX, microphone for STT). Tests that need external services will skip gracefully if the dependency is unavailable.
+> **Note:** Some tests require hardware (GPU for faster-whisper, microphone for STT). Tests that need external services will skip gracefully if the dependency is unavailable.
 
 ---
 

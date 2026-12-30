@@ -34,7 +34,7 @@ class VisionAnalyzer:
         config_vision = obter_secao("vision")
 
         self.enabled: bool = config_vision.get("enabled", True)
-        self.model: str = config_vision.get("model", "gemini-2.0-flash")
+        self.model: str = config_vision.get("model", "gemini-3.5-flash-lite")
         self.compression_quality: int = config_vision.get("compression_quality", 60)
 
         # API key do Gemini (compartilhada com o módulo LLM)

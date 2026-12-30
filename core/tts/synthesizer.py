@@ -1,7 +1,7 @@
 """
 core.tts.synthesizer
 ====================
-Síntese de voz com Kokoro TTS.
+Síntese de voz com Kokoro TTS em ONNX.
 Gera áudio a partir de texto e reproduz via sounddevice.
 """
 
@@ -24,7 +24,7 @@ class KokoroSynthesizer:
     sínteses subsequentes.
 
     Attributes:
-        lang_code: Código de idioma Kokoro ('a' = inglês, 'p' = pt-br).
+        lang: Idioma no formato do espeak ('pt-br').
         voice: Nome da voz (ex: 'pf_dora', 'pm_alex').
         speed: Velocidade da fala (1.0 = normal).
         sample_rate: Taxa de amostragem da saída (24000 Hz padrão do Kokoro).
@@ -34,14 +34,8 @@ class KokoroSynthesizer:
         """Inicializa o sintetizador com parâmetros do config.yaml."""
         config_tts = obter_secao("tts")
 
-        self.lang_code: str = config_tts.get(
-            "kokoro_lang",
-            config_tts.get("lang_code", "p"),
-        )
-        self.voice: str = config_tts.get(
-            "kokoro_voice",
-            config_tts.get("voice", "pf_dora"),
-        )
+        self.lang: str = config_tts.get("kokoro_lang", "pt-br")
+        self.voice: str = config_tts.get("kokoro_voice", "pf_dora")
         self.speed: float = config_tts.get("speed", 1.0)
         self.sample_rate: int = config_tts.get("sample_rate", 24000)
 
@@ -50,7 +44,7 @@ class KokoroSynthesizer:
 
         logger.info(
             f"KokoroSynthesizer configurado: "
-            f"lang_code={self.lang_code}, voice={self.voice}, "
+            f"lang={self.lang}, voice={self.voice}, "
             f"speed={self.speed}, sample_rate={self.sample_rate}"
         )
 
@@ -61,14 +55,13 @@ class KokoroSynthesizer:
             Pipeline Kokoro inicializado.
         """
         if self._pipeline is None:
-            from kokoro import KPipeline
+            from kokoro_onnx import Kokoro
 
-            logger.info(
-                f"Carregando pipeline Kokoro "
-                f"(lang_code='{self.lang_code}')..."
-            )
+            from core.tts.kokoro_files import obter_arquivos_kokoro
 
-            self._pipeline = KPipeline(lang_code=self.lang_code)
+            logger.info("Carregando Kokoro ONNX...")
+            modelo, vozes = obter_arquivos_kokoro()
+            self._pipeline = Kokoro(str(modelo), str(vozes))
 
             logger.info("Pipeline Kokoro carregado com sucesso.")
 
@@ -90,24 +83,17 @@ class KokoroSynthesizer:
 
         inicio = time.perf_counter()
 
-        # Kokoro retorna um gerador de (grafemas, fonemas, audio)
-        # Concatenamos todos os chunks para obter o áudio completo
-        chunks_audio = []
-        for grafemas, fonemas, audio_chunk in pipeline(
-            texto, voice=self.voice, speed=self.speed
-        ):
-            if audio_chunk is not None:
-                chunks_audio.append(audio_chunk)
+        audio, self.sample_rate = pipeline.create(
+            texto, voice=self.voice, speed=self.speed, lang=self.lang
+        )
+        audio_completo = np.asarray(audio, dtype=np.float32)
 
         fim = time.perf_counter()
         latencia_ms = (fim - inicio) * 1000
 
-        if not chunks_audio:
+        if len(audio_completo) == 0:
             logger.error("Kokoro não gerou áudio para o texto fornecido.")
             return np.array([], dtype=np.float32), latencia_ms
-
-        # Concatenar todos os chunks
-        audio_completo = np.concatenate(chunks_audio)
 
         duracao_audio = len(audio_completo) / self.sample_rate
         logger.info(
@@ -135,6 +121,10 @@ class KokoroSynthesizer:
         sd.wait()  # Aguardar término da reprodução
 
         logger.info("Reprodução concluída.")
+
+    def parar(self) -> None:
+        """Interrompe a reprodução em andamento."""
+        sd.stop()
 
     def sintetizar_e_reproduzir(self, texto: str) -> float:
         """Sintetiza e reproduz o texto em uma única chamada.

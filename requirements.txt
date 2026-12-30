@@ -1,43 +1,47 @@
 # ============================================================
-# Nina IA — Dependências do projeto
-# Instale com: pip install -r requirements.txt
+# Nina IA — Dependências do projeto (Python 3.12 a 3.14)
+#
+# Windows com placa NVIDIA (recomendado):
+#   pip install uv
+#   uv pip install --torch-backend cu128 -r requirements.txt
+# Versões exatas já testadas: requirements-lock.txt
 # ============================================================
 
 # --- Configuração ---
 PyYAML>=6.0
 python-dotenv>=1.0.0
 
-# --- Áudio I/O ---
-PyAudio>=0.2.14
-sounddevice>=0.4.6
-soundfile>=0.12.1
-numpy>=1.24.0
+# --- Áudio I/O (microfone e reprodução) ---
+sounddevice>=0.5.0
+soundfile>=0.13.0
+numpy>=2.0.0
 
 # --- VAD (Voice Activity Detection) ---
-silero-vad>=5.1
-torch>=2.0.0
-torchaudio>=2.0.0
+silero-vad>=6.0
+torch>=2.8.0
+torchaudio>=2.8.0
 
 # --- STT (Speech-to-Text) ---
-whisperx>=3.1.1
+faster-whisper>=1.2.0
 
 # --- TTS (Text-to-Speech) ---
-kokoro>=0.9.0
-edge-tts>=6.1.0
+kokoro-onnx>=0.7.0
+edge-tts>=7.0.0
 
-# --- LLM (Gemini) ---
-google-genai>=1.0.0
+# --- LLM ---
+google-genai>=2.0.0
+ollama>=0.6.0
 
 # --- Memória (RAG) ---
-chromadb>=0.5.0
-sentence-transformers>=3.0.0
+chromadb>=1.5.0
+sentence-transformers>=5.0.0
 
 # --- Tools ---
-ddgs>=6.0.0
+ddgs>=9.0.0
 
 # --- Visão ---
-mss>=9.0.0
-Pillow>=10.0.0
+mss>=10.0.0
+Pillow>=11.0.0
 
 # --- Dashboard ---
 fastapi>=0.115.0

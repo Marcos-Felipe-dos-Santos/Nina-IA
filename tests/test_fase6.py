@@ -329,7 +329,7 @@ async def teste_websocket_async() -> tuple[bool, str]:
 
 def teste_websocket() -> tuple[bool, str]:
     """Wrapper síncrono para o teste de WebSocket."""
-    return asyncio.get_event_loop().run_until_complete(teste_websocket_async())
+    return asyncio.run(teste_websocket_async())
 
 
 # ─── Execução principal ────────────────────────────────────

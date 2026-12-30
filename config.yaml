@@ -5,7 +5,7 @@
 
 # --- Speech-to-Text (STT) ---------------------------------
 stt:
-  # Modelo WhisperX: tiny, base, small, medium, large-v3
+  # Modelo Whisper: tiny, base, small, medium, large-v3
   model_name: "small"
   # Dispositivo: "cuda" para GPU NVIDIA, "cpu" para sem GPU
   device: "cuda"
@@ -13,10 +13,11 @@ stt:
   compute_type: "float16"
   # Idioma forcado (null = deteccao automatica)
   language: "pt"
-  # Tamanho do batch para WhisperX
-  batch_size: 16
-  # Indice do dispositivo de entrada de audio (null usa o padrao do sistema)
-  device_index: 3
+  # Caminhos avaliados por trecho (maior = mais preciso e mais lento)
+  beam_size: 5
+  # Microfone: null usa o padrao do Windows; aceita indice ou parte do nome
+  # (liste as opcoes com: python tests/test_mic.py)
+  device_index: "fifine MME"
 
 # --- Voice Activity Detection (VAD) -----------------------
 vad:
@@ -43,10 +44,7 @@ tts:
   edge_pitch: "+0Hz"
   # Voz e idioma do Kokoro (fallback)
   kokoro_voice: "pf_dora"
-  kokoro_lang: "p"
-  # Compatibilidade com implementacoes antigas do Kokoro
-  lang_code: "p"
-  voice: "pf_dora"
+  kokoro_lang: "pt-br"
   # Velocidade de fala (1.0 = normal)
   speed: 1.0
   # Taxa de amostragem de saida do Kokoro
@@ -55,13 +53,19 @@ tts:
 # --- LLM (Gemini / Ollama) --------------------------------
 llm:
   provider: "gemini"  # opcoes: "gemini" | "ollama"
-  gemini_model: "gemini-2.0-flash"
+  gemini_model: "gemini-3.5-flash-lite"
+  # Modelo reserva, usado quando o principal falha ou esta sobrecarregado
+  gemini_fallback_model: "gemini-3.6-flash"
+  # Tempo maximo de espera por resposta do Gemini, em segundos
+  timeout_seconds: 15
+  # Raciocinio do Gemini 3: "low" responde mais rapido
+  thinking_level: "low"
   ollama_model: "llama3"
   ollama_url: "http://localhost:11434"
   # API key: definida no arquivo .env (carregada automaticamente via python-dotenv)
   # Nunca coloque a API key diretamente neste arquivo!
   temperature: 0.7
-  max_tokens: 1024
+  max_tokens: 2048
   # Numero maximo de mensagens no historico de conversa
   max_history: 20
   # Numero de tentativas em caso de erro na API
@@ -96,7 +100,7 @@ vision:
   # Habilitar modulo de visao
   enabled: true
   # Modelo Gemini para analise de imagem
-  model: "gemini-2.0-flash"
+  model: "gemini-3.5-flash-lite"
   # Modo de ativacao: "manual" ou "auto"
   mode: "manual"
   # Intervalo de captura automatica em segundos (modo auto)
@@ -114,16 +118,29 @@ avatar:
   vtube_port: 8001
   plugin_name: "Nina IA"
   expressions:
-    alegria: "Sorrir"
-    tristeza: "Triste"
-    surpresa: "Surpresa"
-    raiva: "Raiva"
-    neutro: "Neutro"
+    alegria: "Heart Eyes"
+    tristeza: "Eyes Cry"
+    surpresa: "Shock Sign"
+    raiva: "Angry Sign"
+    neutro: "Remove Expressions"
   keywords:
     alegria: ["otimo", "incrivel", "feliz", "parabens", "adorei", "maravilhoso", "que bom", "haha", "rsrs"]
     tristeza: ["sinto muito", "que pena", "triste", "infelizmente", "lamento", "pessimo"]
     surpresa: ["uau", "nossa", "serio", "nao acredito", "incrivel", "que surpresa"]
     raiva: ["absurdo", "ridiculo", "impossivel", "que raiva", "indignado"]
+
+# --- Dashboard --------------------------------------------
+dashboard:
+  # 127.0.0.1 deixa o painel acessivel apenas neste computador
+  host: "127.0.0.1"
+  port: 8000
+
+# --- Tools ------------------------------------------------
+tools:
+  # Aplicativos extras que a Nina pode abrir, no formato nome: caminho
+  # Exemplo:
+  #   obs: "C:/Program Files/obs-studio/bin/64bit/obs64.exe"
+  apps: {}
 
 # --- Geral ------------------------------------------------
 general:

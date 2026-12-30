@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from datetime import datetime
 from typing import Optional
 
@@ -75,6 +76,7 @@ class NinaPipeline:
         self.tts_provider = self.config.get("tts", {}).get("provider", "kokoro").lower()
         self.sintetizador = self._criar_sintetizador()
         self.tracker = LatencyTracker()
+        self._parar = threading.Event()
 
         self.llm.configurar_tools(self.tools.get_tools_for_gemini())
 
@@ -120,6 +122,15 @@ class NinaPipeline:
             self.sintetizador = KokoroSynthesizer()
             return self.sintetizador.sintetizar_e_reproduzir(texto)
 
+    def parar(self) -> None:
+        """Interrompe a escuta e a fala em andamento."""
+        self._parar.set()
+        self.sintetizador.parar()
+
+    def _deve_parar_de_ouvir(self) -> bool:
+        """Sai do microfone ao encerrar ou ao chegar mensagem do painel."""
+        return self._parar.is_set() or event_bus.has_injected_message()
+
     def _timestamp(self) -> str:
         """Retorna timestamp formatado para exibicao."""
         return datetime.now().strftime("%H:%M:%S")
@@ -150,7 +161,9 @@ class NinaPipeline:
         else:
             print(f"\n[{self._timestamp()}] Aguardando fala...")
             event_bus.set_state(NinaState.LISTENING)
-            audio = self.microfone.gravar_com_vad(timeout_segundos=30.0)
+            audio = await asyncio.to_thread(
+                self.microfone.gravar_com_vad, 30.0, self._deve_parar_de_ouvir
+            )
 
             if audio is None:
                 print(f"[{self._timestamp()}] Nenhuma fala detectada.")
@@ -159,9 +172,10 @@ class NinaPipeline:
 
             print(f"[{self._timestamp()}] Transcrevendo...")
             self.tracker.iniciar("STT")
-            texto_usuario, _ = self.transcritor.transcrever_array(
+            texto_usuario, _ = await asyncio.to_thread(
+                self.transcritor.transcrever_array,
                 audio,
-                sample_rate=self.microfone.sample_rate,
+                self.microfone.sample_rate,
             )
             self.tracker.finalizar("STT")
 
@@ -228,7 +242,7 @@ class NinaPipeline:
 
         print("\n" + "=" * 60)
         print("  Nina IA - Assistente de Voz")
-        print("  Pipeline: STT -> Memoria -> LLM (Gemini) -> TTS")
+        print("  Pipeline: STT -> Memoria -> LLM -> TTS")
         print(f"  Modelo: {self.llm.model}")
         print(f"  Memorias: {mem_count} salvas")
         print(f"  Ferramentas: {self.tools.registry.count()} ativas")
@@ -243,8 +257,6 @@ class NinaPipeline:
             while True:
                 try:
                     await self.processar_turno()
-                except KeyboardInterrupt:
-                    raise
                 except Exception as exc:
                     logger.error("Erro no turno do pipeline: %s", exc, exc_info=True)
                     print(f"\n[{self._timestamp()}] Erro no turno: {exc}")
@@ -252,11 +264,12 @@ class NinaPipeline:
                     await asyncio.sleep(1)
                     event_bus.set_state(NinaState.IDLE)
 
-        except KeyboardInterrupt:
-            print(f"\n\n[{self._timestamp()}] Nina IA encerrada. Ate logo!")
-
         finally:
-            self.microfone.encerrar()
+            # Ctrl+C cancela esta tarefa; as threads de audio precisam do aviso.
+            self.parar()
+            if self.vtube:
+                await self.vtube.disconnect()
+            event_bus.set_state(NinaState.IDLE)
 
     def executar_sync(self) -> None:
         """Versao sincrona do loop principal."""

@@ -1,29 +1,29 @@
 """
 core.stt.transcriber
 ====================
-Transcrição de áudio com WhisperX.
+Transcrição de áudio com faster-whisper.
 Recebe áudio (numpy array ou arquivo) e retorna texto + latência.
 """
 
 import logging
-import tempfile
 import time
-import wave
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Optional, Tuple
 
 import numpy as np
+import soundfile as sf
 
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
 
+_TAXA_WHISPER = 16000
+
 
 class WhisperTranscriber:
-    """Transcreve áudio usando WhisperX.
+    """Transcreve áudio usando faster-whisper.
 
-    Carrega o modelo uma vez (lazy loading) e reutiliza para
-    transcrições subsequentes, minimizando latência.
+    Carrega o modelo uma vez (lazy loading) e o reutiliza.
 
     Attributes:
         model_name: Nome do modelo Whisper (tiny, base, small, medium, large-v3).
@@ -40,7 +40,7 @@ class WhisperTranscriber:
         self.device: str = config_stt.get("device", "cuda")
         self.compute_type: str = config_stt.get("compute_type", "float16")
         self.language: Optional[str] = config_stt.get("language", "pt")
-        self.batch_size: int = config_stt.get("batch_size", 16)
+        self.beam_size: int = config_stt.get("beam_size", 5)
 
         # Modelo será carregado sob demanda
         self._modelo = None
@@ -52,32 +52,45 @@ class WhisperTranscriber:
         )
 
     def _carregar_modelo(self) -> Any:
-        """Carrega o modelo WhisperX (lazy loading).
-
-        Returns:
-            Modelo WhisperX carregado.
-        """
+        """Carrega o modelo Whisper (lazy loading), usando CPU se não houver CUDA."""
         if self._modelo is None:
-            import whisperx
+            # O torch vem antes porque traz as DLLs de CUDA usadas pelo CTranslate2.
+            import torch
+            from faster_whisper import WhisperModel
+
+            if self.device == "cuda" and not torch.cuda.is_available():
+                logger.warning("CUDA indisponível. Usando CPU para a transcrição.")
+                self.device, self.compute_type = "cpu", "int8"
 
             logger.info(
-                f"Carregando modelo WhisperX '{self.model_name}' "
-                f"no dispositivo '{self.device}'..."
+                f"Carregando modelo Whisper '{self.model_name}' em '{self.device}'..."
             )
-
-            self._modelo = whisperx.load_model(
+            self._modelo = WhisperModel(
                 self.model_name,
-                self.device,
+                device=self.device,
                 compute_type=self.compute_type,
-                language=self.language,
             )
-
-            logger.info("Modelo WhisperX carregado com sucesso.")
+            logger.info("Modelo Whisper carregado com sucesso.")
 
         return self._modelo
 
+    def _transcrever(self, audio: np.ndarray) -> Tuple[str, float]:
+        """Transcreve um array float32 mono de 16 kHz."""
+        modelo = self._carregar_modelo()
+
+        inicio = time.perf_counter()
+        segmentos, _ = modelo.transcribe(
+            audio, language=self.language, beam_size=self.beam_size
+        )
+        # Os segmentos são gerados sob demanda: juntá-los executa a transcrição.
+        texto = " ".join(seg.text.strip() for seg in segmentos).strip()
+        latencia_ms = (time.perf_counter() - inicio) * 1000
+
+        logger.info(f"Transcrição concluída em {latencia_ms:.0f}ms: '{texto[:80]}'")
+        return texto, latencia_ms
+
     def transcrever_array(
-        self, audio: np.ndarray, sample_rate: int = 16000
+        self, audio: np.ndarray, sample_rate: int = _TAXA_WHISPER
     ) -> Tuple[str, float]:
         """Transcreve um array numpy de áudio.
 
@@ -88,61 +101,21 @@ class WhisperTranscriber:
         Returns:
             Tupla (texto_transcrito, latencia_ms).
         """
-        import whisperx
+        if sample_rate != _TAXA_WHISPER:
+            total = int(len(audio) * _TAXA_WHISPER / sample_rate)
+            audio = np.interp(
+                np.arange(total) * sample_rate / _TAXA_WHISPER,
+                np.arange(len(audio)),
+                audio,
+            )
 
-        modelo = self._carregar_modelo()
-
-        logger.info(
-            f"Transcrevendo áudio: {len(audio)} amostras "
-            f"({len(audio) / sample_rate:.2f}s)..."
-        )
-
-        inicio = time.perf_counter()
-
-        # WhisperX espera áudio carregado via whisperx.load_audio ou
-        # um numpy array float32. Precisamos salvar temporariamente
-        # se a taxa de amostragem não for a esperada pelo modelo.
-        if sample_rate != 16000:
-            # Salvar como WAV temporário e recarregar com resampling
-            with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-                tmp_path = tmp.name
-                audio_int16 = (audio * 32767).astype(np.int16)
-                with wave.open(tmp_path, "wb") as wf:
-                    wf.setnchannels(1)
-                    wf.setsampwidth(2)
-                    wf.setframerate(sample_rate)
-                    wf.writeframes(audio_int16.tobytes())
-
-            audio_processado = whisperx.load_audio(tmp_path)
-            Path(tmp_path).unlink(missing_ok=True)
-        else:
-            audio_processado = audio
-
-        # Transcrever
-        resultado = modelo.transcribe(
-            audio_processado, batch_size=self.batch_size
-        )
-
-        fim = time.perf_counter()
-        latencia_ms = (fim - inicio) * 1000
-
-        # Extrair texto dos segmentos
-        segmentos = resultado.get("segments", [])
-        texto = " ".join(seg.get("text", "").strip() for seg in segmentos).strip()
-
-        logger.info(
-            f"Transcrição concluída em {latencia_ms:.0f}ms: '{texto[:80]}...'"
-            if len(texto) > 80
-            else f"Transcrição concluída em {latencia_ms:.0f}ms: '{texto}'"
-        )
-
-        return texto, latencia_ms
+        return self._transcrever(np.asarray(audio, dtype=np.float32))
 
     def transcrever_arquivo(self, caminho: str | Path) -> Tuple[str, float]:
-        """Transcreve um arquivo de áudio.
+        """Transcreve um arquivo de áudio (WAV, MP3, etc.).
 
         Args:
-            caminho: Caminho para o arquivo de áudio (WAV, MP3, etc.).
+            caminho: Caminho para o arquivo de áudio.
 
         Returns:
             Tupla (texto_transcrito, latencia_ms).
@@ -150,31 +123,10 @@ class WhisperTranscriber:
         Raises:
             FileNotFoundError: Se o arquivo não existir.
         """
-        import whisperx
-
         caminho = Path(caminho)
         if not caminho.exists():
             raise FileNotFoundError(f"Arquivo de áudio não encontrado: {caminho}")
 
-        modelo = self._carregar_modelo()
-
-        logger.info(f"Transcrevendo arquivo: {caminho}")
-
-        inicio = time.perf_counter()
-
-        # Carregar e processar áudio
-        audio = whisperx.load_audio(str(caminho))
-        resultado = modelo.transcribe(audio, batch_size=self.batch_size)
-
-        fim = time.perf_counter()
-        latencia_ms = (fim - inicio) * 1000
-
-        # Extrair texto
-        segmentos = resultado.get("segments", [])
-        texto = " ".join(seg.get("text", "").strip() for seg in segmentos).strip()
-
-        logger.info(
-            f"Transcrição do arquivo concluída em {latencia_ms:.0f}ms: '{texto[:80]}'"
-        )
-
-        return texto, latencia_ms
+        # soundfile em vez do leitor do faster-whisper, que quebra com PyAV novo.
+        audio, sample_rate = sf.read(str(caminho), dtype="float32", always_2d=True)
+        return self.transcrever_array(audio.mean(axis=1), sample_rate)
