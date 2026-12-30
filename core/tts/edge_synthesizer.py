@@ -12,12 +12,13 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
+from core.avatar.face import calcular_niveis
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
@@ -48,6 +49,8 @@ class EdgeTTSSynthesizer:
         self._dispositivo_virtual: Optional[int] = None
         self._virtual_checado = False
         self._parar = threading.Event()
+        # Recebe (níveis da boca, instante em que o som começa)
+        self.ao_iniciar_fala: Optional[Callable[[np.ndarray, float], None]] = None
 
         _TEMP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -168,6 +171,9 @@ class EdgeTTSSynthesizer:
             dtype="float32",
             device=device,
         ) as stream:
+            if device is None and self.ao_iniciar_fala is not None:
+                niveis = calcular_niveis(audio_saida[:, 0], sample_rate)
+                self.ao_iniciar_fala(niveis, time.monotonic() + stream.latency)
             # Em blocos, para que parar() interrompa a fala rapidamente.
             for inicio in range(0, len(audio_saida), 2048):
                 if self._parar.is_set():

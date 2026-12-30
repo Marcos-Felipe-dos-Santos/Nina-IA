@@ -6,15 +6,22 @@ Controlador do VTube Studio via WebSockets (usando pyvts).
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from typing import Dict, Optional
 
+import numpy as np
 import pyvts
+
+from core.avatar.face import QUADROS_POR_SEGUNDO, Rosto
 
 logger = logging.getLogger(__name__)
 
 # Tempo máximo de espera por uma resposta do VTube Studio
 _TIMEOUT_SEGUNDOS = 3.0
+
+# Tempo que a expressão permanece depois que a fala termina
+_SEGUNDOS_APOS_FALA = 2.5
 
 # Referência global para a instância ativa
 _global_vtube_instance: Optional["VTubeController"] = None
@@ -61,6 +68,8 @@ class VTubeController:
         self.hotkeys_map: Dict[str, str] = {}
         self._expressao_ativa: Optional[str] = None
         self._lock = asyncio.Lock()
+        self._rosto = Rosto()
+        self._animacao: Optional[asyncio.Task] = None
 
         from core.utils.config_loader import carregar_config
         config = carregar_config()
@@ -109,6 +118,7 @@ class VTubeController:
             if self.vts.get_authentic_status():
                 self.connected = True
                 await self._load_hotkeys()
+                self._animacao = asyncio.create_task(self._animar())
                 logger.info(
                     f"VTube Studio conectado! "
                     f"{len(self.hotkeys_map)} hotkeys disponíveis."
@@ -129,6 +139,10 @@ class VTubeController:
         Fecha o WebSocket e reseta o estado de conexão.
         Seguro para chamar mesmo se não estiver conectado.
         """
+        if self._animacao is not None:
+            self._animacao.cancel()
+            self._animacao = None
+
         if not self.connected:
             return
 
@@ -171,6 +185,9 @@ class VTubeController:
         async with self._lock:
             if emotion not in self.expressions:
                 emotion = "neutro"
+            self._rosto.emocao = emotion
+            # O fim da fala anterior não pode apagar a emoção nova.
+            self._rosto.parar_fala()
             # As hotkeys alternam: repetir a mesma expressão a desligaria.
             if emotion == self._expressao_ativa:
                 return
@@ -184,6 +201,41 @@ class VTubeController:
             except Exception as e:
                 logger.warning(f"Avatar desconectado ao mudar a expressão: {e!r}")
                 self.connected = False
+
+    def iniciar_fala(self, niveis: np.ndarray, inicio: float) -> None:
+        """Sincroniza a boca com uma fala. Pode ser chamado de outra thread."""
+        self._rosto.iniciar_fala(niveis, inicio)
+
+    def parar_fala(self) -> None:
+        """Fecha a boca do avatar. Pode ser chamado de outra thread."""
+        self._rosto.parar_fala()
+
+    async def _animar(self) -> None:
+        """Envia o rosto ao VTube Studio continuamente, enquanto conectado."""
+        while self.connected:
+            agora = time.monotonic()
+
+            fim = self._rosto.fim_da_fala()
+            if fim is not None and agora > fim + _SEGUNDOS_APOS_FALA:
+                self._rosto.parar_fala()
+                await self.trigger_expression("neutro")
+
+            valores = self._rosto.quadro(agora)
+            msg = self.vts.vts_request.requestSetMultiParameterValue(
+                list(valores), list(valores.values()), face_found=True
+            )
+            try:
+                async with self._lock:
+                    await asyncio.wait_for(
+                        self.vts.request(msg), timeout=_TIMEOUT_SEGUNDOS
+                    )
+            except Exception as e:
+                logger.warning(f"Avatar desconectado durante a animação: {e!r}")
+                self.connected = False
+                return
+
+            gasto = time.monotonic() - agora
+            await asyncio.sleep(max(0.005, 1 / QUADROS_POR_SEGUNDO - gasto))
 
     async def _disparar(self, emotion: str) -> bool:
         """Dispara a hotkey de uma emoção, se o modelo atual a tiver."""

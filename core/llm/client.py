@@ -233,8 +233,8 @@ class NinaLLM:
         modelo_principal = self.model
 
         for tentativa in range(1, self.max_retries + 1):
-            # Modelo sobrecarregado ou fora do ar: as novas tentativas usam o reserva.
-            if tentativa > 1 and self.provider == "gemini" and self.gemini_fallback_model:
+            # Modelo sobrecarregado ou fora do ar: alterna entre principal e reserva.
+            if tentativa % 2 == 0 and self.provider == "gemini" and self.gemini_fallback_model:
                 self.model = self.gemini_fallback_model
 
             try:

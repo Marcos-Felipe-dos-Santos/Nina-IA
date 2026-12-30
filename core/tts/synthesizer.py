@@ -7,11 +7,12 @@ Gera áudio a partir de texto e reproduz via sounddevice.
 
 import logging
 import time
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import numpy as np
 import sounddevice as sd
 
+from core.avatar.face import calcular_niveis
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,9 @@ class KokoroSynthesizer:
 
         # Pipeline será carregado sob demanda
         self._pipeline = None
+
+        # Recebe (níveis da boca, instante em que o som começa)
+        self.ao_iniciar_fala: Optional[Callable[[np.ndarray, float], None]] = None
 
         logger.info(
             f"KokoroSynthesizer configurado: "
@@ -117,7 +121,10 @@ class KokoroSynthesizer:
         logger.info(f"Reproduzindo áudio ({duracao:.2f}s)...")
         print(f"🔊 Reproduzindo áudio ({duracao:.2f}s)...")
 
+        niveis = calcular_niveis(audio, self.sample_rate)
         sd.play(audio, samplerate=self.sample_rate)
+        if self.ao_iniciar_fala is not None:
+            self.ao_iniciar_fala(niveis, time.monotonic() + sd.get_stream().latency)
         sd.wait()  # Aguardar término da reprodução
 
         logger.info("Reprodução concluída.")

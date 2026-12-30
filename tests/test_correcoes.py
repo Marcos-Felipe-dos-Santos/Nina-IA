@@ -234,3 +234,65 @@ def test_consultar_memorias_antes_da_primeira_conversa(tmp_path):
     reaberta = novo()
     assert reaberta.count() == 1
     assert reaberta.search_memories("cor favorita")
+
+
+# ── Rosto ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("[alegria] Oi, tudo bem?", ("alegria", "Oi, tudo bem?")),
+        ("[Surpresa]Nossa! [raiva]", ("surpresa", "Nossa!")),
+        ("Sem marcação [1]", (None, "Sem marcação [1]")),
+        ("", (None, "")),
+    ],
+)
+def test_emocao_marcada_pelo_modelo_nao_e_falada(texto, esperado):
+    from core.avatar.emotion import separar_emocao
+
+    assert separar_emocao(texto, ["alegria", "surpresa", "raiva", "neutro"]) == esperado
+
+
+def test_boca_abre_com_a_voz_e_fecha_no_silencio():
+    from core.avatar.face import Rosto, calcular_niveis
+
+    taxa = 24000
+    voz = 0.3 * np.sin(np.arange(taxa) * 2 * np.pi * 200 / taxa)
+    niveis = calcular_niveis(np.concatenate([voz, np.zeros(taxa)]), taxa)
+    rosto = Rosto()
+    rosto.iniciar_fala(niveis, inicio=100.0)
+
+    quadros = [rosto.quadro(99.5 + i / 30)["MouthOpen"] for i in range(90)]
+    assert max(quadros[:14]) == 0
+    assert min(quadros[20:44]) > 0.6
+    assert max(quadros[55:]) < 0.05
+    assert calcular_niveis(np.zeros(taxa), taxa).max() == 0
+
+
+def test_rosto_muda_com_a_emocao():
+    from core.avatar.face import Rosto
+
+    sorrisos = {}
+    for emocao in ("alegria", "tristeza"):
+        rosto = Rosto()
+        rosto.emocao = emocao
+        for i in range(60):
+            quadro = rosto.quadro(i / 30)
+        sorrisos[emocao] = quadro["MouthSmile"]
+    assert sorrisos["alegria"] > 0.8 and sorrisos["tristeza"] < 0.1
+
+
+async def test_fim_da_fala_anterior_nao_apaga_a_emocao_nova():
+    avatar, disparadas = _avatar(["Feliz", "Triste", "Limpar"])
+    avatar.vts.vts_request.requestSetMultiParameterValue = (
+        lambda *_, **__: {"tipo": "lista"}
+    )
+    await avatar.trigger_expression("alegria")
+    avatar.iniciar_fala(np.ones(3), time.monotonic() - 2.4)
+    await avatar.trigger_expression("tristeza")
+
+    animacao = asyncio.create_task(avatar._animar())
+    await asyncio.sleep(0.5)
+    animacao.cancel()
+    assert disparadas[-1] == "Triste"

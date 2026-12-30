@@ -14,7 +14,7 @@ import threading
 from datetime import datetime
 from typing import Optional
 
-from core.avatar.emotion import detect_emotion
+from core.avatar.emotion import detect_emotion, separar_emocao
 from core.avatar.vtube import VTubeController
 from core.llm.client import NinaLLM
 from core.memory.manager import get_memory_manager
@@ -108,6 +108,9 @@ class NinaPipeline:
 
     def _executar_tts_com_fallback(self, texto: str) -> float:
         """Executa o TTS ativo e usa Kokoro se o Edge falhar."""
+        vtube = getattr(self, "vtube", None)
+        ao_iniciar_fala = vtube.iniciar_fala if vtube else None
+        self.sintetizador.ao_iniciar_fala = ao_iniciar_fala
         try:
             return self.sintetizador.sintetizar_e_reproduzir(texto)
         except Exception as exc:
@@ -120,12 +123,15 @@ class NinaPipeline:
             )
             self.tts_provider = "kokoro"
             self.sintetizador = KokoroSynthesizer()
+            self.sintetizador.ao_iniciar_fala = ao_iniciar_fala
             return self.sintetizador.sintetizar_e_reproduzir(texto)
 
     def parar(self) -> None:
         """Interrompe a escuta e a fala em andamento."""
         self._parar.set()
         self.sintetizador.parar()
+        if self.vtube:
+            self.vtube.parar_fala()
 
     def _deve_parar_de_ouvir(self) -> bool:
         """Sai do microfone ao encerrar ou ao chegar mensagem do painel."""
@@ -201,6 +207,9 @@ class NinaPipeline:
         resposta = await self.llm.ask(texto_com_memoria)
         self.tracker.finalizar("LLM")
 
+        config_avatar = self.config.get("avatar", {})
+        emocao, resposta = separar_emocao(resposta, config_avatar.get("expressions", {}))
+
         if resposta.strip():
             resposta_para_voz = _truncar_para_voz(resposta)
             print(f"[{self._timestamp()}] Sintetizando resposta...")
@@ -208,9 +217,9 @@ class NinaPipeline:
             self.tracker.iniciar("TTS")
 
             if self.avatar_enabled and self.vtube and self.vtube.connected:
-                keywords = self.config.get("avatar", {}).get("keywords", {})
-                emocao = detect_emotion(resposta, keywords)
-                print(f"[{self._timestamp()}] Emocao detectada: {emocao}")
+                if emocao is None:
+                    emocao = detect_emotion(resposta, config_avatar.get("keywords", {}))
+                print(f"[{self._timestamp()}] Emocao: {emocao}")
 
                 await asyncio.gather(
                     self.vtube.trigger_expression(emocao),

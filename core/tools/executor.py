@@ -104,18 +104,6 @@ class ToolExecutor:
             parameters={},
         )
 
-        self.registry.register(
-            name="change_expression",
-            description="Altera a expressão facial da Nina no VTube Studio",
-            function=actions.change_expression,
-            parameters={
-                "emotion": {
-                    "type": "string",
-                    "description": "Emoção válida: alegria, tristeza, surpresa, raiva, neutro",
-                }
-            },
-        )
-
     def get_tools_for_gemini(self) -> List[Callable]:
         """Retorna lista de funções Python para o Gemini function calling.
 

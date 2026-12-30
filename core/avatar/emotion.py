@@ -5,9 +5,10 @@ Detecção de emoções baseada puramente em palavras-chave para alta performanc
 Execução em menos de 5ms — nenhuma chamada ao LLM.
 """
 
+import re
 import string
 import unicodedata
-from typing import Dict, List
+from typing import Dict, Iterable, List, Optional, Tuple
 
 
 def _normalizar(texto: str) -> str:
@@ -17,6 +18,34 @@ def _normalizar(texto: str) -> str:
     for char in string.punctuation:
         sem_acentos = sem_acentos.replace(char, " ")
     return " ".join(sem_acentos.split())
+
+
+def separar_emocao(
+    texto: str, emocoes: Iterable[str]
+) -> Tuple[Optional[str], str]:
+    """Separa a emoção que a Nina marcou entre colchetes do texto falado.
+
+    Args:
+        texto: Resposta do modelo, como "[alegria] Que bom te ver!".
+        emocoes: Nomes de emoção aceitos.
+
+    Returns:
+        Tupla (emoção ou None, texto sem as marcações).
+    """
+    validas = set(emocoes)
+    encontradas = []
+
+    def remover(marcacao: re.Match) -> str:
+        nome = _normalizar(marcacao.group(1))
+        if nome not in validas:
+            return marcacao.group(0)
+        encontradas.append(nome)
+        return " "
+
+    limpo = re.sub(r"\[\s*(\w+)\s*\]", remover, texto or "")
+    if not encontradas:
+        return None, limpo
+    return encontradas[0], " ".join(limpo.split())
 
 
 def detect_emotion(text: str, keywords_dict: Dict[str, List[str]]) -> str:
