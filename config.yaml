@@ -36,7 +36,7 @@ vad:
 # --- Text-to-Speech (TTS) ---------------------------------
 tts:
   # Provider ativo de TTS: "edge" ou "kokoro"
-  provider: "edge"
+  provider: "kokoro"
   # Voz neural Edge TTS
   edge_voice: "pt-BR-FranciscaNeural"
   # Taxa de fala Edge TTS
