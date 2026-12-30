@@ -6,13 +6,23 @@ Execução em menos de 5ms — nenhuma chamada ao LLM.
 """
 
 import string
+import unicodedata
 from typing import Dict, List
+
+
+def _normalizar(texto: str) -> str:
+    """Remove acentos, maiúsculas e pontuação."""
+    decomposto = unicodedata.normalize("NFD", texto.lower())
+    sem_acentos = "".join(c for c in decomposto if not unicodedata.combining(c))
+    for char in string.punctuation:
+        sem_acentos = sem_acentos.replace(char, " ")
+    return " ".join(sem_acentos.split())
 
 
 def detect_emotion(text: str, keywords_dict: Dict[str, List[str]]) -> str:
     """Detecta a emoção mais provável no texto por contagem de palavras-chave.
 
-    Case-insensitive, ignora pontuação. Retorna a emoção com mais matches,
+    Ignora maiúsculas, acentos e pontuação. Retorna a emoção com mais matches,
     ou "neutro" se nenhuma keyword for detectada.
 
     Args:
@@ -25,13 +35,8 @@ def detect_emotion(text: str, keywords_dict: Dict[str, List[str]]) -> str:
     if not text or not keywords_dict:
         return "neutro"
 
-    # Preparar texto: lowercase + pontuação → espaços
-    text_lower = text.lower()
-    for char in string.punctuation:
-        text_lower = text_lower.replace(char, " ")
-
     # Padding para word boundary simples
-    text_padded = f" {text_lower} "
+    text_padded = f" {_normalizar(text)} "
 
     counts: Dict[str, int] = {}
     has_matches = False
@@ -39,10 +44,7 @@ def detect_emotion(text: str, keywords_dict: Dict[str, List[str]]) -> str:
     for emotion, keywords in keywords_dict.items():
         count = 0
         for kw in keywords:
-            kw_clean = kw.lower()
-            for char in string.punctuation:
-                kw_clean = kw_clean.replace(char, " ")
-            kw_clean = kw_clean.strip()
+            kw_clean = _normalizar(kw)
 
             if not kw_clean:
                 continue

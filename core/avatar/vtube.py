@@ -4,6 +4,7 @@ core.avatar.vtube
 Controlador do VTube Studio via WebSockets (usando pyvts).
 """
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Dict, Optional
@@ -11,6 +12,9 @@ from typing import Dict, Optional
 import pyvts
 
 logger = logging.getLogger(__name__)
+
+# Tempo máximo de espera por uma resposta do VTube Studio
+_TIMEOUT_SEGUNDOS = 3.0
 
 # Referência global para a instância ativa
 _global_vtube_instance: Optional["VTubeController"] = None
@@ -55,6 +59,8 @@ class VTubeController:
         self.vts = pyvts.vts(plugin_info=plugin_info, port=port)
         self.connected = False
         self.hotkeys_map: Dict[str, str] = {}
+        self._expressao_ativa: Optional[str] = None
+        self._lock = asyncio.Lock()
 
         from core.utils.config_loader import carregar_config
         config = carregar_config()
@@ -139,7 +145,10 @@ class VTubeController:
         """Carrega a lista de hotkeys disponíveis no modelo atual."""
         try:
             msg = self.vts.vts_request.requestHotKeyList()
-            response = await self.vts.request(msg)
+            response = await asyncio.wait_for(
+                self.vts.request(msg), timeout=_TIMEOUT_SEGUNDOS
+            )
+            self.hotkeys_map.clear()
 
             if response and isinstance(response, dict) and "data" in response:
                 available = response["data"].get("availableHotkeys", [])
@@ -159,16 +168,37 @@ class VTubeController:
         if not self.connected:
             return
 
-        hotkey_name = self.expressions.get(emotion)
-        if not hotkey_name:
-            hotkey_name = self.expressions.get("neutro", "Neutro")
+        async with self._lock:
+            if emotion not in self.expressions:
+                emotion = "neutro"
+            # As hotkeys alternam: repetir a mesma expressão a desligaria.
+            if emotion == self._expressao_ativa:
+                return
 
-        # Usa o ID se disponível, senão tenta pelo nome
-        hotkey_id = self.hotkeys_map.get(hotkey_name, hotkey_name)
+            try:
+                # Limpa a expressão anterior para que elas não se acumulem.
+                if await self._disparar("neutro"):
+                    self._expressao_ativa = "neutro"
+                if emotion != "neutro" and await self._disparar(emotion):
+                    self._expressao_ativa = emotion
+            except Exception as e:
+                logger.warning(f"Avatar desconectado ao mudar a expressão: {e!r}")
+                self.connected = False
 
-        try:
-            msg = self.vts.vts_request.requestTriggerHotKey(hotkey_id)
-            await self.vts.request(msg)
-            logger.debug(f"Expressão '{emotion}' → hotkey '{hotkey_name}' disparada.")
-        except Exception as e:
-            logger.warning(f"Erro ao disparar expressão '{emotion}': {e}")
+    async def _disparar(self, emotion: str) -> bool:
+        """Dispara a hotkey de uma emoção, se o modelo atual a tiver."""
+        hotkey_name = self.expressions.get(emotion, "")
+        if hotkey_name not in self.hotkeys_map:
+            # O modelo pode ter sido carregado ou trocado depois da conexão.
+            await self._load_hotkeys()
+
+        hotkey_id = self.hotkeys_map.get(hotkey_name)
+        if hotkey_id is None:
+            # Sem modelo carregado, o VTube Studio não responde ao pedido.
+            logger.warning(f"Hotkey '{hotkey_name}' não existe no modelo atual.")
+            return False
+
+        msg = self.vts.vts_request.requestTriggerHotKey(hotkey_id)
+        await asyncio.wait_for(self.vts.request(msg), timeout=_TIMEOUT_SEGUNDOS)
+        logger.debug(f"Expressão '{emotion}' → hotkey '{hotkey_name}' disparada.")
+        return True
