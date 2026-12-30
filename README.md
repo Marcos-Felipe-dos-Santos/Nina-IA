@@ -149,6 +149,12 @@ A Nina possui integração visual direta com o **VTube Studio** via WebSocket (p
 ### Como configurar:
 1. Abra o VTube Studio e vá em **Settings** → **Plugins** → **Enable Plugin API**.
 2. No VTube Studio, crie as "Hotkeys" com os mesmos nomes definidos no `config.yaml` (o padrão usa as da Akari, modelo que já vem com o programa).
+3. Habilite na configuração editando o arquivo `config.yaml`:
+   ```yaml
+   avatar:
+     enabled: true
+   ```
+4. Ao executar a `main.py` pela primeira vez, aprove o popup de permissão que aparecerá dentro da interface do VTube Studio.
 
 ### Janela flutuante (Windows)
 
@@ -158,12 +164,6 @@ A Nina abre o avatar sem fundo, por cima das outras janelas, e os cliques passam
 - `Ctrl+Alt+N` liga o modo de mover: arraste para posicionar e use a roda do mouse para o tamanho.
 - O ícone "N" perto do relógio mostra, esconde, reenquadra ou fecha a janela.
 - Para desligar, use `overlay.enabled: false` no `config.yaml`.
-3. Habilite na configuração editando o arquivo `config.yaml`:
-   ```yaml
-   avatar:
-     enabled: true
-   ```
-4. Ao executar a `main.py` pela primeira vez, aprove o popup de permissão que aparecerá dentro da interface do VTube Studio.
 
 <!-- Placeholder para screenshot/GIF do avatar em ação -->
 <!-- <img src="docs/avatar-demo.gif" alt="Nina IA Avatar Demo" width="600"> -->
