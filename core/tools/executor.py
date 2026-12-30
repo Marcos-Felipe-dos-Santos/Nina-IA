@@ -5,11 +5,13 @@ Executor de ferramentas integrado com o Gemini function calling nativo.
 Configura as tools, as expõe ao LLM e executa automaticamente.
 """
 
+import functools
 import logging
 from typing import Any, Callable, Dict, List, Optional
 
 from core.tools.registry import ToolRegistry
 from core.tools import actions
+from dashboard.events import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +126,22 @@ class ToolExecutor:
         Returns:
             Lista de callables para passar ao GenerateContentConfig.
         """
-        return self.registry.get_functions_for_gemini()
+        return [
+            self._com_registro(funcao)
+            for funcao in self.registry.get_functions_for_gemini()
+        ]
+
+    @staticmethod
+    def _com_registro(funcao: Callable) -> Callable:
+        """Envolve a ferramenta para registrar cada execução no dashboard."""
+
+        @functools.wraps(funcao)
+        def executar(*args: Any, **kwargs: Any) -> Any:
+            resultado = funcao(*args, **kwargs)
+            event_bus.log_tool(funcao.__name__, kwargs, str(resultado))
+            return resultado
+
+        return executar
 
     def execute(self, tool_name: str, params: Dict[str, Any]) -> str:
         """Executa uma ferramenta manualmente pelo nome.
@@ -153,7 +170,7 @@ class ToolExecutor:
         print(f"🔧 Executando: {tool_name}({params})")
 
         try:
-            resultado = tool.function(**params)
+            resultado = self._com_registro(tool.function)(**params)
             logger.info(f"Tool '{tool_name}' executada com sucesso.")
             return str(resultado)
 

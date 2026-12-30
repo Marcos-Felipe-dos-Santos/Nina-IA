@@ -85,6 +85,7 @@ class MemoryManager:
             return
 
         import chromadb
+        import torch
         from chromadb.utils.embedding_functions import (
             SentenceTransformerEmbeddingFunction,
         )
@@ -104,7 +105,7 @@ class MemoryManager:
         )
         self._embedding_fn = SentenceTransformerEmbeddingFunction(
             model_name=self.embedding_model_name,
-            device="cuda",
+            device="cuda" if torch.cuda.is_available() else "cpu",
         )
 
         # Obter ou criar a coleção
@@ -119,19 +120,33 @@ class MemoryManager:
             f"Coleção '{self.collection_name}': {total} memórias."
         )
 
-    def _inicializar_sem_embeddings(self) -> None:
-        """Inicializa ChromaDB sem carregar o modelo de embeddings (leve para dashboard)."""
-        if self._collection is not None:
-            return
+    def colecao_para_leitura(self) -> Optional[Any]:
+        """Retorna a coleção sem carregar o modelo de embeddings (leve).
 
-        import chromadb
+        Serve para contar, listar e apagar. Nunca cria a coleção: criá-la aqui
+        gravaria outra função de embedding e impediria a Nina de abri-la.
+
+        Returns:
+            Coleção do ChromaDB, ou None se ainda não houver memórias.
+        """
+        if self._collection is not None:
+            return self._collection
 
         persist_path = Path(self.persist_directory)
-        persist_path.mkdir(parents=True, exist_ok=True)
-        self._client = chromadb.PersistentClient(path=str(persist_path))
-        self._collection = self._client.get_or_create_collection(
-            name=self.collection_name
-        )
+        if not persist_path.exists():
+            return None
+
+        import chromadb
+        from chromadb.errors import NotFoundError
+
+        if self._client is None:
+            self._client = chromadb.PersistentClient(path=str(persist_path))
+        try:
+            return self._client.get_collection(
+                name=self.collection_name, embedding_function=None
+            )
+        except NotFoundError:
+            return None
 
     def save_conversation(
         self,
@@ -297,8 +312,8 @@ class MemoryManager:
         if not self.enabled:
             return 0
 
-        self._inicializar_sem_embeddings()
-        return self._collection.count()
+        colecao = self.colecao_para_leitura()
+        return colecao.count() if colecao is not None else 0
 
     def _resumir_conversa(self, user_msg: str, nina_response: str) -> str:
         """Gera um resumo simples da conversa.

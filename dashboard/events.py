@@ -92,6 +92,10 @@ class EventBus:
             return self._injected_messages.popleft()
         return None
 
+    def has_injected_message(self) -> bool:
+        """Informa se há mensagem do painel esperando para ser processada."""
+        return bool(self._injected_messages)
+
     # ── Estado ──────────────────────────────────────────────
     @property
     def state(self) -> str:

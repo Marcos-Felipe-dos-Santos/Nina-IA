@@ -10,6 +10,7 @@ import logging
 import os
 import subprocess
 import sys
+import webbrowser
 from datetime import datetime
 from pathlib import Path
 from typing import List
@@ -23,6 +24,32 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _NOTES_DIR = _PROJECT_ROOT / "data" / "notes"
 
 
+# Aplicativos que a Nina pode abrir. Nenhum nome é repassado ao terminal:
+# o que não estiver aqui ou em tools.apps (config.yaml) é recusado.
+_APPS = {
+    "vscode": "code",
+    "vs code": "code",
+    "visual studio code": "code",
+    "navegador": "https://www.google.com",
+    "browser": "https://www.google.com",
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "firefox": "firefox",
+    "edge": "msedge",
+    "notepad": "notepad",
+    "bloco de notas": "notepad",
+    "calculadora": "calc",
+    "calculator": "calc",
+    "explorer": "explorer",
+    "explorador": "explorer",
+    "terminal": "wt",
+    "cmd": "cmd",
+    "powershell": "powershell",
+    "spotify": "spotify:",
+    "paint": "mspaint",
+}
+
+
 def open_app(app_name: str) -> str:
     """Abre um aplicativo no computador pelo nome.
 
@@ -34,59 +61,25 @@ def open_app(app_name: str) -> str:
     Returns:
         Mensagem confirmando se o aplicativo foi aberto ou se houve erro.
     """
-    # Mapeamento de nomes comuns para comandos Windows
-    app_map = {
-        "vscode": "code",
-        "vs code": "code",
-        "visual studio code": "code",
-        "navegador": "start https://www.google.com",
-        "browser": "start https://www.google.com",
-        "chrome": "start chrome",
-        "google chrome": "start chrome",
-        "firefox": "start firefox",
-        "edge": "start msedge",
-        "notepad": "notepad",
-        "bloco de notas": "notepad",
-        "calculadora": "calc",
-        "calculator": "calc",
-        "explorer": "explorer",
-        "explorador": "explorer",
-        "terminal": "wt",
-        "cmd": "cmd",
-        "powershell": "powershell",
-        "spotify": "start spotify:",
-        "paint": "mspaint",
-    }
+    extras = carregar_config().get("tools", {}).get("apps") or {}
+    apps = {**_APPS, **{str(nome).lower(): alvo for nome, alvo in extras.items()}}
 
-    # Normalizar nome
-    nome_normalizado = app_name.strip().lower()
-
-    # Buscar no mapeamento
-    comando = app_map.get(nome_normalizado)
-
-    if comando is None:
-        # Tentar abrir diretamente pelo nome
-        comando = nome_normalizado
-        logger.info(f"App '{app_name}' não mapeado, tentando diretamente: {comando}")
+    alvo = apps.get(app_name.strip().lower())
+    if alvo is None:
+        logger.warning(f"Aplicativo fora da lista permitida: '{app_name}'")
+        return (
+            f"Não posso abrir '{app_name}' porque ele não está na lista de "
+            f"aplicativos permitidos. Disponíveis: {', '.join(sorted(apps))}."
+        )
 
     try:
         if sys.platform == "win32":
-            # No Windows, usar 'start' para apps que precisam
-            if comando.startswith("start "):
-                os.system(comando)
-            else:
-                subprocess.Popen(
-                    comando,
-                    shell=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+            os.startfile(alvo)
+        elif "://" in alvo:
+            webbrowser.open(alvo)
         else:
             subprocess.Popen(
-                comando,
-                shell=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                [alvo], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
 
         logger.info(f"Aplicativo '{app_name}' aberto com sucesso.")

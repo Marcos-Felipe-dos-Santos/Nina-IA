@@ -10,12 +10,12 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,6 +24,17 @@ from dashboard.events import event_bus
 logger = logging.getLogger(__name__)
 
 _STATIC_DIR = Path(__file__).parent / "static"
+
+# Nomes aceitos no cabeçalho Host. Bloqueia sites que apontam o próprio
+# domínio para este computador (DNS rebinding).
+_HOSTS_LOCAIS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _acesso_permitido(host: Optional[str], origem: Optional[str]) -> bool:
+    """Aceita só acessos locais e, vindo de navegador, da página do painel."""
+    if not host or urlsplit(f"//{host}").hostname not in _HOSTS_LOCAIS:
+        return False
+    return origem is None or urlsplit(origem).netloc == host
 
 
 class InjectMessageRequest(BaseModel):
@@ -46,12 +57,14 @@ def create_app() -> FastAPI:
         version="1.0.0",
     )
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+    @app.middleware("http")
+    async def somente_painel_local(request: Request, call_next):
+        """Recusa pedidos de outros sites e de outros computadores."""
+        if not _acesso_permitido(
+            request.headers.get("host"), request.headers.get("origin")
+        ):
+            return JSONResponse({"error": "Acesso negado"}, status_code=403)
+        return await call_next(request)
 
     _STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -82,13 +95,12 @@ def create_app() -> FastAPI:
             from core.memory.manager import get_memory_manager
 
             manager = get_memory_manager()
-            total = manager.count()
+            colecao = manager.colecao_para_leitura() if manager.enabled else None
 
-            if total == 0:
+            if colecao is None:
                 return {"memories": [], "total": 0}
 
-            manager._inicializar_sem_embeddings()
-            resultados = manager._collection.get(include=["documents", "metadatas"])
+            resultados = colecao.get(include=["documents", "metadatas"])
 
             memorias = []
             ids = resultados.get("ids", [])
@@ -119,8 +131,9 @@ def create_app() -> FastAPI:
             from core.memory.manager import get_memory_manager
 
             manager = get_memory_manager()
-            manager._inicializar_sem_embeddings()
-            manager._collection.delete(ids=[memory_id])
+            colecao = manager.colecao_para_leitura()
+            if colecao is not None:
+                colecao.delete(ids=[memory_id])
             return {"status": "ok", "deleted": memory_id}
 
         except Exception as exc:
@@ -153,6 +166,12 @@ def create_app() -> FastAPI:
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
         """Stream de eventos em tempo real para o dashboard."""
+        if not _acesso_permitido(
+            websocket.headers.get("host"), websocket.headers.get("origin")
+        ):
+            await websocket.close(code=1008)
+            return
+
         await websocket.accept()
         queue = event_bus.subscribe()
 
@@ -181,7 +200,7 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-def start_dashboard(host: str = "0.0.0.0", port: int = 8000) -> threading.Thread:
+def start_dashboard(host: str = "127.0.0.1", port: int = 8000) -> threading.Thread:
     """Inicia o dashboard em uma thread separada."""
 
     def _run():
