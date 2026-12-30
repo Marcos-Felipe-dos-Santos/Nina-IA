@@ -8,22 +8,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import queue
 import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional, Sequence
+from typing import Callable, Iterator, Optional, Sequence
 
 import numpy as np
 import sounddevice as sd
 import soundfile as sf
 
 from core.avatar.face import calcular_niveis
+from core.tts.edge_canal import CanaisEdge
+from core.tts.fala import Fala
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# O Edge TTS entrega MP3 mono nesta taxa
+_TAXA_EDGE = 24000
 _TEMP_DIR = _PROJECT_ROOT / "data" / "temp"
 _EMOJI_RE = re.compile(
     "["
@@ -49,6 +54,7 @@ class EdgeTTSSynthesizer:
         self._dispositivo_virtual: Optional[int] = None
         self._virtual_checado = False
         self._parar = threading.Event()
+        self._canais: Optional[CanaisEdge] = None
         # Recebe (níveis da boca, instante em que o som começa)
         self.ao_iniciar_fala: Optional[Callable[[np.ndarray, float], None]] = None
 
@@ -95,8 +101,6 @@ class EdgeTTSSynthesizer:
                 flags=re.IGNORECASE,
             )
 
-        texto_limpo = re.sub(r"([,;:])\s*", r"\1 ... ", texto_limpo)
-        texto_limpo = re.sub(r"([.!?])\s*", r"\1 ... ", texto_limpo)
         texto_limpo = re.sub(r"\s+", " ", texto_limpo).strip(" .")
 
         return texto_limpo.strip()
@@ -212,6 +216,59 @@ class EdgeTTSSynthesizer:
         audio, sample_rate = self._carregar_audio()
         await self._reproduzir_dual(audio, sample_rate)
         return latencia_ms
+
+    def abrir_fala(self, texto: str) -> Fala:
+        """Comeca a sintetizar uma frase e a entrega em blocos."""
+        return Fala(self._blocos(self._pos_processar(texto)), _TAXA_EDGE)
+
+    def aquecer(self) -> None:
+        """Abre o canal com o Edge antes de haver texto, sem esperar."""
+        self._obter_canais().aquecer()
+
+    def _obter_canais(self) -> CanaisEdge:
+        if self._canais is None:
+            self._canais = CanaisEdge()
+        return self._canais
+
+    def _blocos(self, texto: str) -> Iterator[np.ndarray]:
+        """Recebe o MP3 do Edge e o decodifica conforme chega."""
+        import av
+        import edge_tts
+
+        recebidos: queue.Queue = queue.Queue()
+
+        canais = self._obter_canais()
+
+        async def receber() -> None:
+            try:
+                pedido = edge_tts.Communicate(
+                    text=texto, voice=self.voice, rate=self.rate, pitch=self.pitch
+                )
+                async for mp3 in canais.sintetizar(pedido):
+                    recebidos.put(mp3)
+                recebidos.put(None)
+            except Exception as exc:
+                recebidos.put(exc)
+
+        asyncio.run_coroutine_threadsafe(receber(), canais.loop)
+
+        decodificador = av.CodecContext.create("mp3", "r")
+        while (mp3 := recebidos.get()) is not None:
+            if isinstance(mp3, Exception):
+                raise mp3
+            for pacote in decodificador.parse(mp3):
+                yield from self._decodificar(decodificador, pacote)
+        for pacote in decodificador.parse(None):
+            yield from self._decodificar(decodificador, pacote)
+        yield from self._decodificar(decodificador, None)
+
+    @staticmethod
+    def _decodificar(decodificador, pacote) -> Iterator[np.ndarray]:
+        for quadro in decodificador.decode(pacote):
+            audio = quadro.to_ndarray()
+            if audio.dtype == np.int16:
+                audio = audio / 32768
+            yield np.asarray(audio, dtype=np.float32).reshape(-1)
 
     def parar(self) -> None:
         """Interrompe a reprodução em andamento."""

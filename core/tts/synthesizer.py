@@ -13,6 +13,7 @@ import numpy as np
 import sounddevice as sd
 
 from core.avatar.face import calcular_niveis
+from core.tts.fala import Fala
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,15 @@ class KokoroSynthesizer:
         sd.wait()  # Aguardar término da reprodução
 
         logger.info("Reprodução concluída.")
+
+    def aquecer(self) -> None:
+        """Carrega o modelo antes da primeira frase."""
+        self._carregar_pipeline()
+
+    def abrir_fala(self, texto: str) -> Fala:
+        """Sintetiza uma frase e a entrega como um bloco único."""
+        audio, _ = self.sintetizar(texto)
+        return Fala([audio], self.sample_rate)
 
     def parar(self) -> None:
         """Interrompe a reprodução em andamento."""

@@ -28,7 +28,8 @@ vad:
   # Limiar de confianca para fala (0.0 a 1.0)
   threshold: 0.5
   # Duracao minima de silencio para considerar fim da fala (ms)
-  min_silence_duration_ms: 700
+  # (menor = responde antes, mas pode cortar pausas no meio da frase)
+  min_silence_duration_ms: 500
   # Padding de fala (ms)
   speech_pad_ms: 300
 
@@ -39,7 +40,7 @@ tts:
   # Voz neural Edge TTS
   edge_voice: "pt-BR-FranciscaNeural"
   # Taxa de fala Edge TTS
-  edge_rate: "-10%"
+  edge_rate: "+0%"
   # Ajuste de pitch Edge TTS
   edge_pitch: "+0Hz"
   # Voz e idioma do Kokoro (fallback)
@@ -55,11 +56,14 @@ llm:
   provider: "gemini"  # opcoes: "gemini" | "ollama"
   gemini_model: "gemini-3.5-flash-lite"
   # Modelo reserva, usado quando o principal falha ou esta sobrecarregado
-  gemini_fallback_model: "gemini-3.6-flash"
+  gemini_fallback_model: "gemini-3.1-flash-lite"
+  # Se o Gemini nao comecar a responder neste tempo (segundos), envia outro
+  # pedido ao reserva e usa o que responder primeiro
+  hedge_seconds: 0.7
   # Tempo maximo de espera por resposta do Gemini, em segundos
   timeout_seconds: 15
-  # Raciocinio do Gemini 3: "low" responde mais rapido
-  thinking_level: "low"
+  # Raciocinio do Gemini 3: "minimal" responde mais rapido
+  thinking_level: "minimal"
   ollama_model: "llama3"
   ollama_url: "http://localhost:11434"
   # API key: definida no arquivo .env (carregada automaticamente via python-dotenv)
@@ -75,7 +79,8 @@ llm:
   # System prompt - personalidade da Nina
   system_prompt: >
     REGRA CRITICA: Suas respostas sao convertidas em audio. Responda SEMPRE com no maximo 2 frases curtas e diretas, nunca ultrapassando 30 palavras. Use linguagem coloquial brasileira. Nunca use listas, bullets ou markdown.
-    Comece TODA resposta com a emocao dela entre colchetes, usando so uma destas: [alegria], [tristeza], [surpresa], [raiva] ou [neutro]. Seja expressiva e use [neutro] so em respostas puramente informativas. Exemplo: [alegria] Que bom te ver de novo!
+    A primeira frase deve ser uma reacao bem curta, de 3 a 6 palavras; o resto vem na segunda frase.
+    Comece TODA resposta com a emocao dela entre colchetes, usando so uma destas: [alegria], [tristeza], [surpresa], [raiva] ou [neutro]. Seja expressiva e use [neutro] so em respostas puramente informativas. Exemplo: [alegria] Ai, que noticia boa! Me conta como foi.
     Voce e Nina, uma assistente pessoal inteligente e direta com personalidade de amiga proxima.
 
 # --- Memoria (RAG com ChromaDB) ---------------------------
@@ -129,6 +134,15 @@ avatar:
     tristeza: ["sinto muito", "que pena", "triste", "infelizmente", "lamento", "pessimo"]
     surpresa: ["uau", "nossa", "serio", "nao acredito", "incrivel", "que surpresa"]
     raiva: ["absurdo", "ridiculo", "impossivel", "que raiva", "indignado"]
+
+# --- Janela flutuante --------------------------------------
+overlay:
+  # Mostra o avatar sem fundo, por cima das outras janelas
+  enabled: true
+  # Altura inicial do avatar, em pixels
+  height: 420
+  # Atalho global para mover e redimensionar
+  hotkey: "Ctrl+Alt+N"
 
 # --- Dashboard --------------------------------------------
 dashboard:

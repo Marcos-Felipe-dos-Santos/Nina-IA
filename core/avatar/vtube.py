@@ -118,6 +118,8 @@ class VTubeController:
             if self.vts.get_authentic_status():
                 self.connected = True
                 await self._load_hotkeys()
+                # Limpa expressões deixadas por uma execução anterior.
+                await self.trigger_expression("neutro")
                 self._animacao = asyncio.create_task(self._animar())
                 logger.info(
                     f"VTube Studio conectado! "

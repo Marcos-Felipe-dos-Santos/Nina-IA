@@ -12,7 +12,7 @@ import asyncio
 import logging
 import threading
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 
 from core.avatar.emotion import detect_emotion, separar_emocao
 from core.avatar.vtube import VTubeController
@@ -22,6 +22,7 @@ from core.stt.microphone import MicrophoneCapture
 from core.stt.transcriber import WhisperTranscriber
 from core.tools.executor import ToolExecutor
 from core.tts.edge_synthesizer import EdgeTTSSynthesizer
+from core.tts.fala import Fala, Reprodutor, dividir_em_frases
 from core.tts.synthesizer import KokoroSynthesizer
 from core.utils.config_loader import carregar_config
 from core.utils.latency import LatencyTracker
@@ -29,8 +30,11 @@ from dashboard.events import NinaState, event_bus
 
 logger = logging.getLogger(__name__)
 
+# Máximo de caracteres falados em uma resposta
+_LIMITE_DE_VOZ = 200
 
-def _truncar_para_voz(texto: str, limite: int = 200) -> str:
+
+def _truncar_para_voz(texto: str, limite: int = _LIMITE_DE_VOZ) -> str:
     """Trunca o texto na ultima pontuacao natural antes do limite.
 
     Args:
@@ -75,6 +79,7 @@ class NinaPipeline:
         self.llm = NinaLLM()
         self.tts_provider = self.config.get("tts", {}).get("provider", "kokoro").lower()
         self.sintetizador = self._criar_sintetizador()
+        self.reprodutor = Reprodutor()
         self.tracker = LatencyTracker()
         self._parar = threading.Event()
 
@@ -106,30 +111,103 @@ class NinaPipeline:
         logger.info("Inicializando Kokoro como provider de TTS.")
         return KokoroSynthesizer()
 
-    def _executar_tts_com_fallback(self, texto: str) -> float:
-        """Executa o TTS ativo e usa Kokoro se o Edge falhar."""
-        vtube = getattr(self, "vtube", None)
-        ao_iniciar_fala = vtube.iniciar_fala if vtube else None
-        self.sintetizador.ao_iniciar_fala = ao_iniciar_fala
+    def _abrir_fala(self, texto: str) -> Fala:
+        """Espera o começo do áudio de uma frase; usa o Kokoro se o Edge falhar."""
         try:
-            return self.sintetizador.sintetizar_e_reproduzir(texto)
+            fala = self.sintetizador.abrir_fala(texto)
+            fala.esperar_inicio()
+            return fala
         except Exception as exc:
-            if getattr(self, "tts_provider", "kokoro") == "kokoro":
+            if self.tts_provider == "kokoro":
                 raise
-
-            logger.warning(
-                "Edge TTS falhou durante a sintese. Fazendo fallback para Kokoro. Erro: %s",
-                exc,
-            )
+            logger.warning("Edge TTS falhou. Fazendo fallback para Kokoro: %s", exc)
             self.tts_provider = "kokoro"
             self.sintetizador = KokoroSynthesizer()
-            self.sintetizador.ao_iniciar_fala = ao_iniciar_fala
-            return self.sintetizador.sintetizar_e_reproduzir(texto)
+            fala = self.sintetizador.abrir_fala(texto)
+            fala.esperar_inicio()
+            return fala
+
+    def _tocar(self, fala: Fala) -> None:
+        """Toca uma frase com a boca do avatar sincronizada."""
+        self.reprodutor.ao_iniciar_fala = self.vtube.iniciar_fala if self.vtube else None
+        if not self._parar.is_set():
+            extra = None
+            if self.tts_provider == "edge":
+                extra = self.sintetizador._encontrar_dispositivo_virtual()
+            self.reprodutor.tocar(fala, extra)
+
+    async def _mostrar_emocao(self, marcada: Optional[str], frase: str) -> None:
+        """Mostra no avatar a emoção marcada pelo modelo ou a deduzida da frase."""
+        if not (self.vtube and self.vtube.connected):
+            return
+        palavras = self.config.get("avatar", {}).get("keywords", {})
+        emocao = marcada or detect_emotion(frase, palavras)
+        print(f"[{self._timestamp()}] Emocao: {emocao}")
+        await self.vtube.trigger_expression(emocao)
+
+    async def _responder(self, prompt: str) -> str:
+        """Fala a resposta frase a frase, enquanto o modelo ainda escreve.
+
+        As frases são sintetizadas em paralelo e tocadas em ordem.
+
+        Args:
+            prompt: Mensagem do usuário, já com as memórias.
+
+        Returns:
+            Texto completo da resposta, sem a marcação de emoção.
+        """
+        emocoes = self.config.get("avatar", {}).get("expressions", {})
+        frases: List[str] = []
+        audios: List[asyncio.Task] = []
+        fila: asyncio.Queue = asyncio.Queue()
+
+        async def pensar() -> None:
+            falados = 0
+            try:
+                async for bruta in dividir_em_frases(self.llm.conversar(prompt)):
+                    emocao, frase = separar_emocao(bruta, emocoes)
+                    if not frase.strip():
+                        continue
+                    if not frases:
+                        self.tracker.finalizar("LLM")
+                        self.tracker.iniciar("TTS")
+                    frases.append(frase.strip())
+
+                    if falados < _LIMITE_DE_VOZ:
+                        voz = _truncar_para_voz(frase, _LIMITE_DE_VOZ - falados)
+                        falados = falados + len(voz) if voz == frase.strip() else _LIMITE_DE_VOZ
+                        audios.append(asyncio.create_task(asyncio.to_thread(self._abrir_fala, voz)))
+                        if len(frases) == 1:
+                            # Antes da fala: trocar a expressão fecha a boca.
+                            await self._mostrar_emocao(emocao, frase)
+                        fila.put_nowait(audios[-1])
+            finally:
+                fila.put_nowait(None)
+
+        self.tracker.iniciar("LLM")
+        self.reprodutor.preparar()
+        pensando = asyncio.create_task(pensar())
+        try:
+            while (tarefa := await fila.get()) is not None:
+                fala = await tarefa
+                if self.tracker.obter_latencia("TTS") is None:
+                    self.tracker.finalizar("TTS")
+                    event_bus.set_state(NinaState.SPEAKING)
+                    self.tracker.exibir()
+                await asyncio.to_thread(self._tocar, fala)
+            await pensando
+        finally:
+            for tarefa in (pensando, *audios):
+                tarefa.cancel()
+
+        resposta = " ".join(frases)
+        print(f"🤖 Nina: {resposta}")
+        return resposta
 
     def parar(self) -> None:
         """Interrompe a escuta e a fala em andamento."""
         self._parar.set()
-        self.sintetizador.parar()
+        self.reprodutor.parar()
         if self.vtube:
             self.vtube.parar_fala()
 
@@ -164,6 +242,7 @@ class NinaPipeline:
             print(f"\n[{self._timestamp()}] Mensagem injetada via painel...")
             event_bus.set_state(NinaState.LISTENING)
             texto_usuario = injected_msg
+            self.sintetizador.aquecer()
         else:
             print(f"\n[{self._timestamp()}] Aguardando fala...")
             event_bus.set_state(NinaState.LISTENING)
@@ -176,6 +255,7 @@ class NinaPipeline:
                 event_bus.set_state(NinaState.IDLE)
                 return None
 
+            self.sintetizador.aquecer()
             print(f"[{self._timestamp()}] Transcrevendo...")
             self.tracker.iniciar("STT")
             texto_usuario, _ = await asyncio.to_thread(
@@ -199,39 +279,16 @@ class NinaPipeline:
             event_bus._forced_topic = None
 
         print(f"[{self._timestamp()}] Buscando memorias...")
-        texto_com_memoria = self._injetar_memorias(texto_usuario)
+        texto_com_memoria = await asyncio.to_thread(
+            self._injetar_memorias, texto_usuario
+        )
 
         print(f"[{self._timestamp()}] Pensando...")
         event_bus.set_state(NinaState.THINKING)
-        self.tracker.iniciar("LLM")
-        resposta = await self.llm.ask(texto_com_memoria)
-        self.tracker.finalizar("LLM")
-
-        config_avatar = self.config.get("avatar", {})
-        emocao, resposta = separar_emocao(resposta, config_avatar.get("expressions", {}))
-
-        if resposta.strip():
-            resposta_para_voz = _truncar_para_voz(resposta)
-            print(f"[{self._timestamp()}] Sintetizando resposta...")
-            event_bus.set_state(NinaState.SPEAKING)
-            self.tracker.iniciar("TTS")
-
-            if self.avatar_enabled and self.vtube and self.vtube.connected:
-                if emocao is None:
-                    emocao = detect_emotion(resposta, config_avatar.get("keywords", {}))
-                print(f"[{self._timestamp()}] Emocao: {emocao}")
-
-                await asyncio.gather(
-                    self.vtube.trigger_expression(emocao),
-                    asyncio.to_thread(self._executar_tts_com_fallback, resposta_para_voz),
-                )
-            else:
-                await asyncio.to_thread(self._executar_tts_com_fallback, resposta_para_voz)
-
-            self.tracker.finalizar("TTS")
+        resposta = await self._responder(texto_com_memoria)
 
         print(f"[{self._timestamp()}] Salvando na memoria...")
-        self.memoria.save_conversation(texto_usuario, resposta)
+        await asyncio.to_thread(self.memoria.save_conversation, texto_usuario, resposta)
 
         latencies = {
             "STT": self.tracker.obter_latencia("STT"),
@@ -240,7 +297,6 @@ class NinaPipeline:
         }
         event_bus.add_conversation(texto_usuario, resposta, latencies)
 
-        self.tracker.exibir()
         event_bus.set_state(NinaState.IDLE)
 
         return resposta
@@ -263,6 +319,7 @@ class NinaPipeline:
                 print(f"\n[{self._timestamp()}] Conectando ao VTube Studio...")
                 await self.vtube.connect()
 
+            aquecimento = asyncio.create_task(self.llm.aquecer())
             while True:
                 try:
                     await self.processar_turno()

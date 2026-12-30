@@ -90,15 +90,14 @@ def test_fallback_para_kokoro_se_edge_falhar() -> None:
 
     pipeline = object.__new__(NinaPipeline)
     pipeline.sintetizador = MagicMock()
-    pipeline.sintetizador.sintetizar_e_reproduzir.side_effect = RuntimeError("edge falhou")
+    pipeline.sintetizador.abrir_fala.side_effect = RuntimeError("edge falhou")
     pipeline.tts_provider = "edge"
 
     kokoro_mock = MagicMock()
-    kokoro_mock.sintetizar_e_reproduzir.return_value = 321.0
 
     with patch("core.pipeline.KokoroSynthesizer", return_value=kokoro_mock):
-        latencia = pipeline._executar_tts_com_fallback("Teste de fallback.")
+        fala = pipeline._abrir_fala("Teste de fallback.")
 
-    assert latencia == 321.0
+    assert fala is kokoro_mock.abrir_fala.return_value
     assert pipeline.tts_provider == "kokoro"
     assert pipeline.sintetizador is kokoro_mock

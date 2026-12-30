@@ -171,8 +171,8 @@ def test_ctrl_c_encerra_o_pipeline():
 
     pipeline = object.__new__(NinaPipeline)
     pipeline.__dict__.update(
-        memoria=MagicMock(enabled=False), llm=MagicMock(), tools=MagicMock(),
-        tracker=MagicMock(), sintetizador=MagicMock(), transcritor=MagicMock(),
+        memoria=MagicMock(enabled=False), llm=MagicMock(aquecer=AsyncMock()), tools=MagicMock(),
+        tracker=MagicMock(), sintetizador=MagicMock(), reprodutor=MagicMock(), transcritor=MagicMock(),
         microfone=MagicMock(), vtube=None, avatar_enabled=False, _parar=threading.Event(),
     )
 
@@ -187,33 +187,168 @@ def test_ctrl_c_encerra_o_pipeline():
     with pytest.raises(KeyboardInterrupt):
         pipeline.executar_sync()
     assert time.perf_counter() - inicio < 5
-    pipeline.sintetizador.parar.assert_called_once()
+    pipeline.reprodutor.parar.assert_called_once()
 
 
 # ── LLM ───────────────────────────────────────────────────────
 
 
-async def test_llm_usa_modelo_reserva_quando_o_principal_falha():
+def _chunk(texto=None, ferramenta=None):
+    from google.genai import types
+
+    parte = types.Part(text=texto)
+    if ferramenta:
+        parte = types.Part.from_function_call(name=ferramenta, args={})
+    conteudo = types.Content(role="model", parts=[parte])
+    return types.GenerateContentResponse(candidates=[types.Candidate(content=conteudo)])
+
+
+def _llm(respostas):
+    """LLM falso: cada pedido consome (atraso, erro ou lista de trechos)."""
     from core.llm.client import NinaLLM
 
     llm = NinaLLM()
-    llm.provider, llm.model = "gemini", "principal"
-    llm.gemini_fallback_model, llm._client = "reserva", MagicMock()
-    llm._tools = [print]
-    llm._construir_config = MagicMock()
-    usados = []
+    llm.provider, llm.model, llm.gemini_fallback_model = "gemini", "principal", "reserva"
+    llm.hedge_seconds = 0.05
+    llm.pedidos = []
 
-    async def responder(*_):
-        usados.append(llm.model)
-        if llm.model == "principal":
-            raise RuntimeError("503")
-        return "oi"
+    async def abrir(modelo, contents, config):
+        llm.pedidos.append(modelo)
+        atraso, resposta = respostas.pop(0)
+        await asyncio.sleep(atraso)
+        if isinstance(resposta, Exception):
+            raise resposta
 
-    llm._ask_com_tools = responder
-    with patch("asyncio.sleep", AsyncMock()):
-        assert await llm.ask("olá") == "oi"
-    assert usados == ["principal", "reserva"]
-    assert llm.model == "principal"
+        async def resto():
+            for chunk in resposta[1:]:
+                yield chunk
+
+        return resposta[0], resto()
+
+    llm._abrir_fluxo = abrir
+    return llm
+
+
+async def test_llm_usa_so_um_pedido_quando_responde_rapido():
+    llm = _llm([(0, [_chunk("o"), _chunk("i")])])
+    assert await llm.ask("olá") == "oi"
+    assert llm.pedidos == ["principal"]
+    assert [m["content"] for m in llm.historico] == ["olá", "oi"]
+
+
+async def test_llm_usa_o_pedido_mais_rapido():
+    llm = _llm([(5, [_chunk("lento")]), (0, [_chunk("rápido")])])
+    inicio = time.perf_counter()
+    assert await llm.ask("olá") == "rápido"
+    assert time.perf_counter() - inicio < 1
+    assert llm.pedidos == ["principal", "reserva"]
+
+
+async def test_llm_tenta_o_reserva_quando_o_principal_falha():
+    llm = _llm([(0, RuntimeError("503")), (0, [_chunk("oi")])])
+    assert await llm.ask("olá") == "oi"
+
+    llm = _llm([(0, RuntimeError("503"))] * 3)
+    with pytest.raises(RuntimeError, match="tentativas falharam"):
+        await llm.ask("olá")
+
+
+async def test_ferramenta_roda_uma_vez_mesmo_com_dois_pedidos():
+    execucoes = []
+
+    def abrir_app():
+        """Abre."""
+        execucoes.append(1)
+        return "aberto"
+
+    llm = _llm([
+        (0.1, [_chunk(ferramenta="abrir_app")]),
+        (0.06, [_chunk(ferramenta="abrir_app")]),
+        (0, [_chunk("Pronto!")]),
+    ])
+    llm.configurar_tools([abrir_app])
+    assert await llm.ask("abra") == "Pronto!"
+    assert execucoes == [1]
+
+
+# ── Voz por frases ────────────────────────────────────────────
+
+
+async def test_resposta_e_dividida_em_frases_conforme_chega():
+    from core.tts.fala import dividir_em_frases
+
+    async def trechos():
+        for trecho in ("[alegria] Que", " bom te ver! São 15:30", ".5 agora. Certo?"):
+            yield trecho
+
+    frases = [f async for f in dividir_em_frases(trechos())]
+    assert frases == ["[alegria] Que bom te ver!", "São 15:30.5 agora.", "Certo?"]
+
+
+async def test_nina_comeca_a_falar_antes_do_fim_da_resposta():
+    from core.pipeline import NinaPipeline
+    from core.utils.latency import LatencyTracker
+
+    eventos = []
+
+    async def conversar(_):
+        yield "[tristeza] Primeira frase da resposta. "
+        await asyncio.sleep(0.4)
+        eventos.append("fim do texto")
+        yield "Segunda frase da resposta."
+
+    def gerar(texto):
+        time.sleep(0.1 if "Primeira" in texto else 0)
+        eventos.append(texto)
+        return MagicMock()
+
+    pipeline = object.__new__(NinaPipeline)
+    pipeline.__dict__.update(
+        config={"avatar": {"expressions": {"tristeza": "x"}}}, tts_provider="edge",
+        llm=MagicMock(conversar=conversar), tracker=LatencyTracker(), _parar=threading.Event(),
+        vtube=MagicMock(connected=True, trigger_expression=AsyncMock()),
+        sintetizador=MagicMock(abrir_fala=gerar), reprodutor=MagicMock(),
+    )
+    pipeline.reprodutor.tocar.side_effect = lambda *_: eventos.append("tocou")
+
+    resposta = await pipeline._responder("oi")
+    assert resposta == "Primeira frase da resposta. Segunda frase da resposta."
+    assert eventos == [
+        "Primeira frase da resposta.", "tocou", "fim do texto",
+        "Segunda frase da resposta.", "tocou",
+    ]
+    pipeline.vtube.trigger_expression.assert_awaited_once_with("tristeza")
+
+
+def test_fala_chega_em_blocos_sem_o_silencio_das_pontas():
+    from core.tts.fala import Fala
+
+    liberar = threading.Event()
+
+    def blocos():
+        yield np.zeros(24000, np.float32)
+        yield np.full(2400, 0.5, np.float32)
+        yield np.zeros(1200, np.float32)
+        liberar.wait(5)
+        yield np.full(2400, 0.5, np.float32)
+        yield np.zeros(24000, np.float32)
+
+    fala = Fala(blocos(), 24000)
+    fala.esperar_inicio()  # não depende do resto da frase
+    liberar.set()
+    audio = np.concatenate(list(fala))
+    assert len(audio) == 2400 + 1200 + 2400 + 4800
+
+
+def test_fala_repassa_erro_antes_do_primeiro_bloco():
+    from core.tts.fala import Fala
+
+    def falhar():
+        raise RuntimeError("sem internet")
+        yield
+
+    with pytest.raises(RuntimeError, match="sem internet"):
+        Fala(falhar(), 24000).esperar_inicio()
 
 
 # ── Memória ───────────────────────────────────────────────────
@@ -296,3 +431,59 @@ async def test_fim_da_fala_anterior_nao_apaga_a_emocao_nova():
     await asyncio.sleep(0.5)
     animacao.cancel()
     assert disparadas[-1] == "Triste"
+
+
+# ── Janela flutuante ──────────────────────────────────────────
+
+
+def test_janela_recorta_o_avatar_e_deixa_os_cliques_passarem(monkeypatch, tmp_path):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from core.avatar import janela as modulo
+
+    monkeypatch.setattr(modulo, "_ARQUIVO_POSICAO", tmp_path / "janela.json")
+    app = QApplication.instance() or QApplication([])
+    janela = modulo.JanelaAvatar()
+    quadro = np.zeros((1080, 1920, 4), np.uint8)
+    quadro[200:1000, 800:1200] = 255
+    janela.mostrar_quadro(quadro)
+
+    assert janela.width() < janela.height() == janela._altura
+    transparente = Qt.WindowType.WindowTransparentForInput
+    assert janela.windowFlags() & transparente
+    janela.alternar_modo()
+    assert not janela.windowFlags() & transparente
+    janela.alternar_modo()
+    assert janela.windowFlags() & transparente
+
+    janela.mostrar_quadro(np.zeros_like(quadro))
+    assert janela._imagem is None
+    assert modulo.interpretar_atalho("Ctrl+Alt+N") == (3, ord("N"))
+    app.processEvents()
+
+
+# ── Canal de voz ──────────────────────────────────────────────
+
+
+async def test_voz_volta_ao_caminho_normal_se_o_canal_falhar(monkeypatch):
+    from core.tts import edge_canal
+
+    async def falhar():
+        raise ConnectionError("recusado")
+
+    async def fluxo():
+        yield {"type": "SentenceBoundary"}
+        yield {"type": "audio", "data": b"mp3"}
+
+    monkeypatch.setattr(edge_canal, "_abrir", falhar)
+    canais = edge_canal.CanaisEdge()
+
+    async def usar():
+        return [b async for b in canais.sintetizar(MagicMock(stream=fluxo))]
+
+    futuro = asyncio.run_coroutine_threadsafe(usar(), canais.loop)
+    assert await asyncio.wrap_future(futuro) == [b"mp3"]
+    canais.loop.call_soon_threadsafe(canais.loop.stop)

@@ -12,6 +12,7 @@ PyYAML>=6.0
 python-dotenv>=1.0.0
 
 # --- Áudio I/O (microfone e reprodução) ---
+av>=14.0.0  # decodifica a voz enquanto ela chega
 sounddevice>=0.5.0
 soundfile>=0.13.0
 numpy>=2.0.0
@@ -58,3 +59,7 @@ colorama>=0.4.6
 # --- Testes ---
 pytest>=9.0.0
 pytest-asyncio>=1.0.0
+
+# --- Janela flutuante (Windows) ---
+PySide6-Essentials>=6.10; sys_platform == "win32"
+SpoutGL>=0.1.2; sys_platform == "win32"

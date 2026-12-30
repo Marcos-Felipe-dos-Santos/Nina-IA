@@ -9,9 +9,13 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import subprocess
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
+
+import numpy as np
 
 from core.utils.config_loader import carregar_config
 
@@ -50,6 +54,8 @@ def warmup_modelos(config: dict) -> dict:
 
     transcritor = WhisperTranscriber()
     transcritor._carregar_modelo()
+    # A primeira transcricao e lenta; faz com silencio antes da conversa.
+    transcritor.transcrever_array(np.zeros(16000, dtype=np.float32), 16000)
     componentes["transcritor"] = transcritor
     print(f"OK ({time.perf_counter() - t0:.1f}s)")
 
@@ -90,6 +96,7 @@ def warmup_modelos(config: dict) -> dict:
 
         memoria = get_memory_manager()
         memoria._inicializar()
+        memoria._embedding_fn(["aquecimento"])
         componentes["memoria"] = memoria
         print(f"OK ({time.perf_counter() - t0:.1f}s)")
     else:
@@ -154,6 +161,19 @@ def exibir_banner(config: dict) -> None:
     print()
 
 
+def iniciar_janela(config: dict) -> subprocess.Popen | None:
+    """Abre a janela flutuante do avatar em um processo separado."""
+    ligada = config.get("overlay", {}).get("enabled", False)
+    if not ligada or not config.get("avatar", {}).get("enabled", False):
+        return None
+    # Em outro grupo, o Ctrl+C do terminal chega so a Nina, que fecha a janela.
+    return subprocess.Popen(
+        [sys.executable, "-m", "core.avatar.janela"],
+        cwd=Path(__file__).resolve().parent,
+        creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+    )
+
+
 def _encerrar_por_sinal(signum, frame) -> None:
     """Trata SIGTERM como Ctrl+C, para usar o mesmo encerramento."""
     raise KeyboardInterrupt
@@ -186,7 +206,12 @@ def main() -> None:
         pipeline.transcritor = componentes["transcritor"]
         pipeline.microfone = componentes["microfone"]
         pipeline.sintetizador = componentes["sintetizador"]
-        pipeline.executar_sync()
+        janela = iniciar_janela(config)
+        try:
+            pipeline.executar_sync()
+        finally:
+            if janela is not None:
+                janela.terminate()
 
     except KeyboardInterrupt:
         print(f"\n[{datetime.now():%H:%M:%S}] Nina desligando. Ate logo!")

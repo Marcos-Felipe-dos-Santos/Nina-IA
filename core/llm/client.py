@@ -6,14 +6,32 @@ Suporta streaming, histórico de conversa, retry automático e function calling.
 """
 
 import asyncio
+import contextlib
 import logging
 import os
-import time
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from datetime import datetime
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
+
+# Limite de idas e voltas com ferramentas em uma mesma resposta
+_MAX_RODADAS_DE_FERRAMENTAS = 5
+
+
+def _agora() -> str:
+    """Data e hora por extenso, sem depender do idioma do sistema."""
+    dias = ("segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo")
+    agora = datetime.now()
+    return f"{dias[agora.weekday()]}, {agora:%d/%m/%Y, %H:%M}"
+
+
+def _partes(chunk: Any) -> List[Any]:
+    """Retorna as partes de conteúdo de um trecho do Gemini."""
+    candidato = chunk.candidates[0] if chunk.candidates else None
+    conteudo = candidato.content if candidato else None
+    return list(conteudo.parts or []) if conteudo else []
 
 
 class NinaLLM:
@@ -44,6 +62,7 @@ class NinaLLM:
         self.gemini_model: str = config_llm.get("gemini_model", "gemini-3.5-flash-lite")
         self.gemini_fallback_model: Optional[str] = config_llm.get("gemini_fallback_model")
         self.timeout_seconds: float = config_llm.get("timeout_seconds", 15)
+        self.hedge_seconds: float = config_llm.get("hedge_seconds", 0.9)
         self.ollama_model: str = config_llm.get("ollama_model", "llama3")
         self.ollama_url: str = config_llm.get("ollama_url", "http://localhost:11434")
 
@@ -178,7 +197,8 @@ class NinaLLM:
         from google.genai import types
 
         config_params = {
-            "system_instruction": self.system_prompt if self.system_prompt else None,
+            # Com a hora aqui, perguntas simples dispensam uma ferramenta.
+            "system_instruction": f"{self.system_prompt}\nAgora: {_agora()}.".strip(),
             "temperature": self.temperature,
             "max_output_tokens": self.max_tokens,
             "http_options": types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
@@ -193,6 +213,11 @@ class NinaLLM:
         # Adicionar tools se configuradas
         if self._tools:
             config_params["tools"] = self._tools
+            # As ferramentas rodam em _conversar_gemini: com pedidos em disputa,
+            # a execução automática poderia repetir a mesma ação.
+            config_params["automatic_function_calling"] = (
+                types.AutomaticFunctionCallingConfig(disable=True)
+            )
 
         return types.GenerateContentConfig(**config_params)
 
@@ -201,10 +226,7 @@ class NinaLLM:
         prompt: str,
         history: Optional[List[Dict[str, str]]] = None,
     ) -> str:
-        """Envia uma mensagem ao Gemini e retorna a resposta.
-
-        Suporta streaming (imprime tokens conforme chegam),
-        function calling automático e retry automático.
+        """Envia uma mensagem e retorna a resposta completa.
 
         Args:
             prompt: Mensagem do usuário.
@@ -217,219 +239,176 @@ class NinaLLM:
         Raises:
             RuntimeError: Se todas as tentativas falharem.
         """
-        client = self._inicializar_client() if self.provider == "gemini" else None
-
-        # Usar histórico externo se fornecido
-        historico_anterior = None
+        historico_anterior = self._historico
         if history is not None:
-            historico_anterior = self._historico.copy()
             self._historico = history.copy()
+        try:
+            return "".join([trecho async for trecho in self.conversar(prompt)]).strip()
+        finally:
+            if history is not None:
+                self._historico = historico_anterior
 
-        contents = self._construir_contents(prompt) if self.provider == "gemini" else None
-        config = self._construir_config() if self.provider == "gemini" else None
+    async def conversar(self, prompt: str) -> AsyncIterator[str]:
+        """Envia uma mensagem e entrega a resposta em trechos, conforme chegam.
 
-        ultimo_erro: Optional[Exception] = None
+        Executa as ferramentas pedidas pelo modelo antes de continuar.
 
-        modelo_principal = self.model
+        Args:
+            prompt: Mensagem do usuário.
 
-        for tentativa in range(1, self.max_retries + 1):
-            # Modelo sobrecarregado ou fora do ar: alterna entre principal e reserva.
-            if tentativa % 2 == 0 and self.provider == "gemini" and self.gemini_fallback_model:
-                self.model = self.gemini_fallback_model
+        Yields:
+            Trechos do texto da resposta.
 
-            try:
-                if self.provider == "ollama":
-                    resposta = await self._ask_ollama(prompt, tentativa)
-                else:
-                    # Com tools, desabilitar streaming para permitir
-                    # function calling automático do SDK
-                    if self._tools:
-                        resposta = await self._ask_com_tools(
-                            client, contents, config, tentativa
-                        )
-                    elif self.streaming:
-                        resposta = await self._ask_streaming(
-                            client, contents, config, tentativa
-                        )
-                    else:
-                        resposta = await self._ask_normal(
-                            client, contents, config, tentativa
-                        )
+        Raises:
+            RuntimeError: Se todas as tentativas falharem.
+        """
+        if self.provider == "ollama":
+            resposta = await self._ask_ollama(prompt)
+            yield resposta
+        else:
+            resposta = ""
+            async for trecho in self._conversar_gemini(prompt):
+                resposta += trecho
+                yield trecho
 
-                # Gerenciar histórico
-                self._gerenciar_historico(prompt, resposta)
+        self._gerenciar_historico(prompt, resposta.strip())
 
-                # Restaurar histórico se era externo
-                if historico_anterior is not None:
-                    self._historico = historico_anterior
+    async def aquecer(self) -> None:
+        """Abre a conexão com o Gemini antes da primeira conversa."""
+        if self.provider != "gemini":
+            return
+        try:
+            await self._inicializar_client().aio.models.get(model=self.model)
+        except Exception as e:
+            logger.debug(f"Não foi possível aquecer a conexão: {e!r}")
 
-                return resposta
+    async def _conversar_gemini(self, prompt: str) -> AsyncIterator[str]:
+        """Conversa com o Gemini, com as ferramentas executadas localmente."""
+        from google.genai import types
 
-            except Exception as e:
-                ultimo_erro = e
-                logger.warning(
-                    f"Tentativa {tentativa}/{self.max_retries} "
-                    f"({self.model}) falhou: {e!r}"
+        contents = self._construir_contents(prompt)
+        config = self._construir_config()
+        ferramentas = {f.__name__: f for f in self._tools or []}
+
+        for _ in range(_MAX_RODADAS_DE_FERRAMENTAS):
+            partes = []
+            async with contextlib.aclosing(self._disputar(contents, config)) as fluxo:
+                async for chunk in fluxo:
+                    novas = _partes(chunk)
+                    partes.extend(novas)
+                    for parte in novas:
+                        if parte.text and not parte.thought:
+                            yield parte.text
+
+            chamadas = [p.function_call for p in partes if p.function_call]
+            if not chamadas:
+                return
+
+            respostas = []
+            for chamada in chamadas:
+                resultado = await self._executar_ferramenta(ferramentas, chamada)
+                resposta = types.Part.from_function_response(
+                    name=chamada.name, response={"result": resultado}
                 )
-                if tentativa < self.max_retries:
-                    espera = 2 ** (tentativa - 1)
-                    logger.info(f"Aguardando {espera}s antes de tentar novamente...")
-                    await asyncio.sleep(espera)
+                resposta.function_response.id = chamada.id
+                respostas.append(resposta)
+            contents.append(types.Content(role="model", parts=partes))
+            contents.append(types.Content(role="user", parts=respostas))
 
-            finally:
-                self.model = modelo_principal
+        logger.warning("Limite de rodadas de ferramentas atingido.")
 
-        # Restaurar histórico se era externo
-        if historico_anterior is not None:
-            self._historico = historico_anterior
+    @staticmethod
+    async def _executar_ferramenta(ferramentas: Dict[str, Callable], chamada: Any) -> str:
+        """Executa uma ferramenta pedida pelo modelo, sem bloquear a conversa."""
+        argumentos = dict(chamada.args or {})
+        print(f"🔧 Executando: {chamada.name}({argumentos})")
+        funcao = ferramentas.get(chamada.name)
+        if funcao is None:
+            return f"Ferramenta '{chamada.name}' não existe."
+        try:
+            return str(await asyncio.to_thread(funcao, **argumentos))
+        except Exception as e:
+            logger.warning(f"Ferramenta '{chamada.name}' falhou: {e!r}")
+            return f"Erro ao executar a ferramenta: {e}"
 
-        raise RuntimeError(
-            f"Todas as {self.max_retries} tentativas falharam. "
-            f"Último erro: {ultimo_erro}"
-        )
+    async def _disputar(self, contents: Any, config: Any) -> AsyncIterator[Any]:
+        """Entrega a resposta do pedido que começar a responder primeiro.
 
-    async def _ask_com_tools(
-        self,
-        client: Any,
-        contents: List[Dict[str, Any]],
-        config: Any,
-        tentativa: int,
-    ) -> str:
-        """Envia requisição com function calling automático.
-
-        O Gemini SDK executa as funções automaticamente quando
-        o modelo decide usar uma ferramenta.
-
-        Args:
-            client: Cliente GenAI.
-            contents: Conteúdos da conversa.
-            config: Configuração de geração (com tools).
-            tentativa: Número da tentativa atual.
-
-        Returns:
-            Texto completo da resposta final.
+        O tempo do Gemini varia de meio segundo a vários segundos para o mesmo
+        pedido. Se o primeiro demorar, outro é enviado e o mais rápido vence;
+        os demais são cancelados.
         """
-        logger.info(
-            f"Enviando ao Gemini (com tools, tentativa {tentativa})..."
-        )
+        modelos = [
+            self.gemini_fallback_model if n % 2 and self.gemini_fallback_model else self.model
+            for n in range(self.max_retries)
+        ]
+        ultimo_erro: Optional[BaseException] = None
+        pendentes: Dict[asyncio.Task, str] = {}
+        fluxo = None
 
-        response = await client.aio.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=config,
-        )
+        try:
+            while fluxo is None and (modelos or pendentes):
+                if modelos:
+                    modelo = modelos.pop(0)
+                    tarefa = asyncio.create_task(self._abrir_fluxo(modelo, contents, config))
+                    pendentes[tarefa] = modelo
 
-        # Verificar se houve function call
-        texto = ""
-        if response.candidates:
-            candidate = response.candidates[0]
-            # Verificar se há partes com texto na resposta
-            if candidate.content and candidate.content.parts:
-                for part in candidate.content.parts:
-                    if hasattr(part, "text") and part.text:
-                        texto += part.text
-                    elif hasattr(part, "function_call") and part.function_call:
-                        func_call = part.function_call
-                        logger.info(
-                            f"🔧 Function call detectado: "
-                            f"{func_call.name}({func_call.args})"
-                        )
-                        print(
-                            f"🔧 Executando: {func_call.name}"
-                            f"({dict(func_call.args) if func_call.args else ''})"
-                        )
+                prontos, _ = await asyncio.wait(
+                    pendentes,
+                    timeout=self.hedge_seconds if modelos else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for tarefa in prontos:
+                    modelo = pendentes.pop(tarefa)
+                    if tarefa.exception() is not None:
+                        ultimo_erro = tarefa.exception()
+                        logger.warning(f"Gemini ({modelo}) falhou: {ultimo_erro!r}")
+                    elif fluxo is None:
+                        fluxo = tarefa.result()
+                        logger.info(f"Gemini: {modelo} respondeu primeiro.")
+        finally:
+            for tarefa in pendentes:
+                tarefa.cancel()
 
-        # Se não houve texto, tentar response.text
-        if not texto and response.text:
-            texto = response.text
+        if fluxo is None:
+            raise RuntimeError(
+                f"Todas as {self.max_retries} tentativas falharam. "
+                f"Último erro: {ultimo_erro}"
+            )
 
-        texto = texto.strip()
-        if texto:
-            print(f"🤖 Nina: {texto}")
+        primeiro, restante = fluxo
+        yield primeiro
+        async for chunk in restante:
+            yield chunk
 
-        return texto
+    async def _abrir_fluxo(
+        self, modelo: str, contents: Any, config: Any
+    ) -> Tuple[Any, AsyncIterator[Any]]:
+        """Envia o pedido e espera o primeiro trecho com conteúdo."""
+        client = self._inicializar_client()
 
-    async def _ask_streaming(
-        self,
-        client: Any,
-        contents: List[Dict[str, Any]],
-        config: Any,
-        tentativa: int,
-    ) -> str:
-        """Envia requisição com streaming de tokens.
+        async def abrir() -> Tuple[Any, AsyncIterator[Any]]:
+            fluxo = await client.aio.models.generate_content_stream(
+                model=modelo, contents=contents, config=config
+            )
+            async for chunk in fluxo:
+                if any(p.text or p.function_call for p in _partes(chunk)):
+                    return chunk, fluxo
+            raise RuntimeError("resposta vazia")
 
-        Args:
-            client: Cliente GenAI.
-            contents: Conteúdos da conversa.
-            config: Configuração de geração.
-            tentativa: Número da tentativa atual.
+        return await asyncio.wait_for(abrir(), self.timeout_seconds)
 
-        Returns:
-            Texto completo da resposta.
-        """
-        logger.info(
-            f"Enviando ao Gemini (streaming, tentativa {tentativa})..."
-        )
-        print("🤖 Nina: ", end="", flush=True)
-
-        texto_completo = ""
-
-        async for chunk in await client.aio.models.generate_content_stream(
-            model=self.model,
-            contents=contents,
-            config=config,
-        ):
-            if chunk.text:
-                print(chunk.text, end="", flush=True)
-                texto_completo += chunk.text
-
-        print()  # Nova linha após streaming
-        return texto_completo.strip()
-
-    async def _ask_normal(
-        self,
-        client: Any,
-        contents: List[Dict[str, Any]],
-        config: Any,
-        tentativa: int,
-    ) -> str:
-        """Envia requisição sem streaming.
-
-        Args:
-            client: Cliente GenAI.
-            contents: Conteúdos da conversa.
-            config: Configuração de geração.
-            tentativa: Número da tentativa atual.
-
-        Returns:
-            Texto completo da resposta.
-        """
-        logger.info(
-            f"Enviando ao Gemini (sem streaming, tentativa {tentativa})..."
-        )
-
-        response = await client.aio.models.generate_content(
-            model=self.model,
-            contents=contents,
-            config=config,
-        )
-
-        texto = response.text.strip() if response.text else ""
-        print(f"🤖 Nina: {texto}")
-        return texto
-
-    async def _ask_ollama(self, prompt: str, tentativa: int) -> str:
+    async def _ask_ollama(self, prompt: str) -> str:
         """Envia requisição usando o provedor Ollama local.
         
         Args:
             prompt: Mensagem do usuário.
-            tentativa: Número da tentativa atual.
             
         Returns:
             Texto completo da resposta final.
         """
         import ollama
-        logger.info(f"Enviando ao Ollama ({self.model}, tentativa {tentativa})...")
+        logger.info(f"Enviando ao Ollama ({self.model})...")
         
         messages = []
         if self.system_prompt:
