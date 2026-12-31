@@ -13,6 +13,8 @@ python-dotenv>=1.0.0
 
 # --- Áudio I/O (microfone e reprodução) ---
 av>=14.0.0  # decodifica a voz enquanto ela chega
+# Cancelamento de eco (WebRTC), para a Nina nao ouvir a propria voz
+livekit>=1.4
 sounddevice>=0.5.0
 soundfile>=0.13.0
 numpy>=2.0.0

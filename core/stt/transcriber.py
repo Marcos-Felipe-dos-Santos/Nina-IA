@@ -6,6 +6,7 @@ Recebe áudio (numpy array ou arquivo) e retorna texto + latência.
 """
 
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional, Tuple
@@ -18,6 +19,16 @@ from core.utils.config_loader import obter_secao
 logger = logging.getLogger(__name__)
 
 _TAXA_WHISPER = 16000
+# Acima desta probabilidade de não haver fala, o trecho é ignorado
+_SEM_FALA = 0.8
+# Abaixo disto, o Whisper está adivinhando
+_CONFIANCA_MINIMA = -1.0
+# Frases de vídeos, que o Whisper escreve quando não entende um trecho curto
+_INVENTADO = re.compile(
+    r"inscreva-se|pr[óo]ximo v[íi]deo|legendas? (pela|por)|amara\.org|abra[çc]o a todos"
+    r"|obrigad[oa] por assistir",
+    re.IGNORECASE,
+)
 
 
 class WhisperTranscriber:
@@ -41,6 +52,7 @@ class WhisperTranscriber:
         self.compute_type: str = config_stt.get("compute_type", "float16")
         self.language: Optional[str] = config_stt.get("language", "pt")
         self.beam_size: int = config_stt.get("beam_size", 5)
+        self.hotwords: Optional[str] = config_stt.get("hotwords")
 
         # Modelo será carregado sob demanda
         self._modelo = None
@@ -82,10 +94,17 @@ class WhisperTranscriber:
 
         inicio = time.perf_counter()
         segmentos, _ = modelo.transcribe(
-            audio, language=self.language, beam_size=self.beam_size
+            audio, language=self.language, beam_size=self.beam_size, hotwords=self.hotwords
         )
         # Os segmentos são gerados sob demanda: juntá-los executa a transcrição.
-        texto = " ".join(seg.text.strip() for seg in segmentos).strip()
+        # Com ruído, o Whisper inventa frases e avisa que não havia fala.
+        texto = " ".join(
+            seg.text.strip()
+            for seg in segmentos
+            if seg.no_speech_prob < _SEM_FALA
+            and seg.avg_logprob > _CONFIANCA_MINIMA
+            and not _INVENTADO.search(seg.text)
+        ).strip()
         latencia_ms = (time.perf_counter() - inicio) * 1000
 
         logger.info(f"Transcrição concluída em {latencia_ms:.0f}ms: '{texto[:80]}'")

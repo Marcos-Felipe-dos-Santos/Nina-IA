@@ -34,6 +34,7 @@
 | Feature | Technology | Status |
 |---------|-----------|--------|
 | 🎤 Voice Input (STT) | faster-whisper + silero-vad | ✅ |
+| 🗣️ Natural Conversation | Wakes on "Nina", can be interrupted, WebRTC echo cancellation | ✅ |
 | 🔊 Voice Output (TTS) | Edge TTS (online) + Kokoro (offline) | ✅ |
 | 🧠 AI Reasoning | Google Gemini 3.5 Flash-Lite / **Ollama** (Llama 3) | ✅ |
 | 📚 Long-term Memory | ChromaDB + sentence-transformers (RAG) | ✅ |
@@ -145,7 +146,12 @@ A cada quatro falas, ou depois de uma pausa, a Nina faz um pedido extra ao model
 - "Me lembra de tirar o bolo do forno daqui a 20 minutos", "todo dia às nove me lembra de tomar água". A Nina precisa estar aberta para avisar; o que vencer com ela fechada é avisado ao abrir.
 - "Desliga o computador" sempre pede confirmação e espera 30 segundos. Dizer "cancela" ou "não" nesse tempo interrompe.
 
-### 7. Running
+### 7. Conversa (`conversation` no `config.yaml`)
+- Chame pelo nome: "Nina, que horas são?". Depois da resposta, ela ouve por 20 segundos sem precisar do nome (`follow_up_seconds`).
+- Fale por cima para interromper. "Nina, chega" só a faz parar. Com TV ou gente conversando por perto, use `interrupt: "nome"`: aí só "Nina" interrompe.
+- O que ela ouve sem ser chamada é transcrito no seu PC e descartado. Nos segundos após uma resposta, a fala vai para o modelo, que decide se era com ela.
+
+### 8. Running
 ```bash
 python main.py
 ```

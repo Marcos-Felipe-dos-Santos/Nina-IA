@@ -321,6 +321,10 @@ class NinaLLM:
 
         self._gerenciar_historico(prompt, resposta.strip())
 
+    def registrar_interrupcao(self, prompt: str, dito: str) -> None:
+        """Guarda no histórico uma resposta cortada pelo usuário."""
+        self._gerenciar_historico(prompt, f"{dito}…")
+
     async def aquecer(self) -> None:
         """Abre a conexão com o Gemini antes da primeira conversa."""
         if self.provider != "gemini":

@@ -18,6 +18,18 @@ stt:
   # Microfone: null usa o padrao do Windows; aceita indice ou parte do nome
   # (liste as opcoes com: python tests/test_mic.py)
   device_index: "fifine MME"
+  # Palavras que o Whisper deve esperar ouvir
+  hotwords: "Nina"
+
+# --- Conversa ---------------------------------------------
+conversation:
+  # So responde quando for chamada pelo nome
+  wake_word: true
+  # Depois de responder, ouve sem precisar do nome por este tempo (segundos)
+  follow_up_seconds: 20
+  # O que a faz parar de falar: "fala" (voce falar por cima),
+  # "nome" (so se disser "Nina"; melhor com TV ligada) ou "nao"
+  interrupt: "fala"
 
 # --- Voice Activity Detection (VAD) -----------------------
 vad:

@@ -6,6 +6,7 @@ Integra silero-vad para detecção automática de fala (VAD).
 """
 
 import logging
+import queue
 import wave
 from collections import deque
 from pathlib import Path
@@ -15,12 +16,18 @@ import numpy as np
 import sounddevice as sd
 import torch
 
+from core.stt.eco import CanceladorDeEco
 from core.utils.config_loader import obter_secao
 
 logger = logging.getLogger(__name__)
 
 # Duração máxima de uma única fala, contada depois que ela começa.
 _MAX_FALA_SEGUNDOS = 60.0
+
+# Enquanto a Nina fala, a voz captada é avaliada a cada tanto tempo
+_SEGUNDOS_POR_AVALIACAO = 0.5
+# Quanto se guarda do áudio que ainda não foi considerado uma interrupção
+_SEGUNDOS_GUARDADOS = 1.0
 
 
 class MicrophoneCapture:
@@ -49,6 +56,11 @@ class MicrophoneCapture:
         self._vad_model = None
         self._vad_iterator = None
 
+        # O microfone fica aberto entre as falas, para não perder o começo delas
+        self._stream: Optional[sd.InputStream] = None
+        self._quadros: queue.Queue = queue.Queue()
+        self.eco = CanceladorDeEco()
+
         logger.info(
             f"MicrophoneCapture configurado: "
             f"sample_rate={self.sample_rate}, chunk_size={self.chunk_size}"
@@ -69,6 +81,37 @@ class MicrophoneCapture:
                 speech_pad_ms=self.speech_pad_ms,
             )
             logger.info("Modelo silero-vad carregado com sucesso.")
+
+    def _proximo_quadro(self) -> np.ndarray:
+        """Espera o próximo trecho do microfone, já sem a voz da Nina."""
+        if self._stream is None:
+            self._quadros = quadros = queue.Queue()
+            self._stream = sd.InputStream(
+                samplerate=self.sample_rate,
+                channels=1,
+                dtype="float32",
+                blocksize=self.chunk_size,
+                device=self.device_index,
+                callback=lambda dados, *_: quadros.put(self.eco.capturar(dados[:, 0].copy())),
+            )
+            self._stream.start()
+        try:
+            return self.eco.limpar(self._quadros.get(timeout=3))
+        except queue.Empty:
+            self.fechar()
+            raise RuntimeError("O microfone parou de responder.") from None
+
+    def descartar(self) -> None:
+        """Joga fora o que foi captado e ainda não foi ouvido."""
+        while not self._quadros.empty():
+            self.eco.limpar(self._quadros.get_nowait())
+
+    def fechar(self) -> None:
+        """Fecha o microfone; ele reabre na próxima escuta."""
+        if self._stream is not None:
+            self._stream.abort()
+            self._stream.close()
+            self._stream = None
 
     def _abrir_stream(self) -> sd.InputStream:
         """Cria o stream de entrada mono em float32."""
@@ -102,6 +145,7 @@ class MicrophoneCapture:
         timeout_segundos: float = 30.0,
         deve_parar: Optional[Callable[[], bool]] = None,
         parar_se_calado: Optional[Callable[[], bool]] = None,
+        aceitar: Optional[Callable[[np.ndarray], bool]] = None,
     ) -> Optional[np.ndarray]:
         """Grava do microfone com detecção automática de fala via VAD.
 
@@ -114,6 +158,8 @@ class MicrophoneCapture:
                 escuta e descarta o áudio.
             parar_se_calado: Como deve_parar, mas espera a fala em andamento
                 terminar.
+            aceitar: Avalia a fala enquanto ela acontece. Falas recusadas são
+                descartadas e a escuta continua.
 
         Returns:
             Array numpy float32 com o áudio da fala, ou None se não houver fala.
@@ -122,45 +168,60 @@ class MicrophoneCapture:
         self._vad_iterator.reset_states()
 
         frames_por_segundo = self.sample_rate / self.chunk_size
-        max_espera = int(timeout_segundos * frames_por_segundo)
+        max_espera = timeout_segundos * frames_por_segundo
         max_fala = int(_MAX_FALA_SEGUNDOS * frames_por_segundo)
         # O VAD só confirma a fala alguns frames depois de ela começar.
         pre_frames = int(self.speech_pad_ms / 1000 * frames_por_segundo) + 4
 
+        por_avaliacao = int(_SEGUNDOS_POR_AVALIACAO * frames_por_segundo)
+        guardados = int(_SEGUNDOS_GUARDADOS * frames_por_segundo)
+
         anteriores: deque = deque(maxlen=pre_frames)
         fala: list = []
         falando = False
+        aceita = aceitar is None
+        desde_avaliacao = 0
         espera = 0
 
-        print("🎤 Ouvindo... (fale algo)")
+        if aceitar is None:
+            print("🎤 Ouvindo... (fale algo)")
 
         try:
-            with self._abrir_stream() as stream:
-                while True:
-                    if deve_parar is not None and deve_parar():
-                        return None
+            while True:
+                if deve_parar is not None and deve_parar():
+                    return None
 
-                    dados, _ = stream.read(self.chunk_size)
-                    frame = dados[:, 0].copy()
-                    evento = self._vad_iterator(torch.from_numpy(frame)) or {}
+                frame = self._proximo_quadro()
+                evento = self._vad_iterator(torch.from_numpy(frame)) or {}
 
-                    if falando:
-                        fala.append(frame)
-                        if "end" in evento or len(fala) >= max_fala:
-                            print("🔇 Fim da fala detectado.")
-                            break
-                    elif "start" in evento:
-                        falando = True
-                        fala = [*anteriores, frame]
+                if falando:
+                    fala.append(frame)
+                    desde_avaliacao += 1
+                    acabou = "end" in evento or len(fala) >= max_fala
+                    if not aceita and (acabou or desde_avaliacao >= por_avaliacao):
+                        desde_avaliacao = 0
+                        aceita = aceitar(np.concatenate(fala))
+                        if not aceita:
+                            fala = fala[-guardados:]
+                    if acabou and aceita:
+                        print("🔇 Fim da fala detectado.")
+                        break
+                    if acabou:
+                        falando, fala = False, []
+                elif "start" in evento:
+                    falando = True
+                    fala = [*anteriores, frame]
+                    desde_avaliacao = len(fala)
+                    if aceitar is None:
                         print("🗣️  Fala detectada!")
-                    else:
-                        if parar_se_calado is not None and parar_se_calado():
-                            return None
-                        anteriores.append(frame)
-                        espera += 1
-                        if espera >= max_espera:
-                            logger.info("Nenhuma fala detectada dentro do timeout.")
-                            return None
+                else:
+                    if parar_se_calado is not None and parar_se_calado():
+                        return None
+                    anteriores.append(frame)
+                    espera += 1
+                    if espera >= max_espera:
+                        logger.info("Nenhuma fala detectada dentro do timeout.")
+                        return None
         finally:
             self._vad_iterator.reset_states()
 

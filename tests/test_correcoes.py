@@ -125,27 +125,12 @@ async def test_sem_modelo_carregado_nao_dispara():
 # ── Microfone ─────────────────────────────────────────────────
 
 
-class _StreamFalso:
-    """Entrega frames numerados: o frame N contém o valor N."""
-
-    def __init__(self):
-        self.n = 0
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        return False
-
-    def read(self, total):
-        self.n += 1
-        return np.full((total, 1), self.n, dtype=np.float32), False
-
-
 def _microfone(eventos):
+    """Microfone falso, com frames numerados: o frame N contém o valor N."""
     mic = MicrophoneCapture()
     mic._carregar_vad = lambda: None
-    mic._abrir_stream = _StreamFalso
+    numeros = iter(range(1, 10_000))
+    mic._proximo_quadro = lambda: np.full(mic.chunk_size, next(numeros), dtype=np.float32)
     contador = iter(range(1, 10_000))
     mic._vad_iterator = MagicMock(side_effect=lambda _: eventos.get(next(contador)))
     return mic
@@ -176,6 +161,7 @@ def test_ctrl_c_encerra_o_pipeline(tmp_path):
         tracker=MagicMock(), sintetizador=MagicMock(), reprodutor=MagicMock(), transcritor=MagicMock(),
         microfone=MagicMock(), vtube=None, avatar_enabled=False, _parar=threading.Event(),
         agenda=Agenda(tmp_path / "agenda.json"), _trocas=[], _aprendizado=None,
+        _fala_pendente=None, _atenta_ate=0.0, _exigir_nome=True,
     )
 
     def ouvir(_timeout, deve_parar, _parar_se_calado):
@@ -309,7 +295,7 @@ async def test_nina_comeca_a_falar_antes_do_fim_da_resposta():
         config={"avatar": {"expressions": {"tristeza": "x"}}}, tts_provider="edge",
         llm=MagicMock(conversar=conversar), tracker=LatencyTracker(), _parar=threading.Event(),
         vtube=MagicMock(connected=True, trigger_expression=AsyncMock()),
-        sintetizador=MagicMock(abrir_fala=gerar), reprodutor=MagicMock(),
+        sintetizador=MagicMock(abrir_fala=gerar), reprodutor=MagicMock(), _dito_agora="",
     )
     pipeline.reprodutor.tocar.side_effect = lambda *_: eventos.append("tocou")
 
