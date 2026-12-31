@@ -65,11 +65,13 @@ class WhisperTranscriber:
             logger.info(
                 f"Carregando modelo Whisper '{self.model_name}' em '{self.device}'..."
             )
-            self._modelo = WhisperModel(
-                self.model_name,
-                device=self.device,
-                compute_type=self.compute_type,
-            )
+            opcoes = {"device": self.device, "compute_type": self.compute_type}
+            try:
+                # Já baixado: carrega sem depender da internet
+                self._modelo = WhisperModel(self.model_name, local_files_only=True, **opcoes)
+            except Exception as erro:
+                logger.info("Baixando o modelo Whisper (%r)...", erro)
+                self._modelo = WhisperModel(self.model_name, **opcoes)
             logger.info("Modelo Whisper carregado com sucesso.")
 
         return self._modelo

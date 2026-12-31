@@ -600,6 +600,22 @@
         </div>
     </section>
 
+    <!-- Personality -->
+    <section class="panels">
+        <div class="panel">
+            <div class="panel-header">
+                <h3>🎭 Gostos da Nina <span id="taste-badge" class="panel-badge">0</span></h3>
+            </div>
+            <div id="taste-feed" class="panel-body"></div>
+        </div>
+        <div class="panel">
+            <div class="panel-header">
+                <h3>👤 O que ela sabe sobre você <span id="fact-badge" class="panel-badge">0</span></h3>
+            </div>
+            <div id="fact-feed" class="panel-body"></div>
+        </div>
+    </section>
+
     <!-- Bottom Panels -->
     <section class="panels">
         <!-- Control Panel (New) -->
@@ -852,6 +868,57 @@ async function deleteMemory(id, btn) {
     }
 }
 
+// ── Personality ──────────────────────────────────
+const ORIGENS = { dono: 'definido em personalidade.yaml', conversa: 'você pediu', nina: 'ela escolheu' };
+
+function renderLearned(feedId, badgeId, items, vazio) {
+    const feed = document.getElementById(feedId);
+    document.getElementById(badgeId).textContent = items.length;
+    feed.innerHTML = items.length ? '' : `<div class="empty">${vazio}</div>`;
+    items.forEach(i => {
+        const item = document.createElement('div');
+        item.className = 'mem-item';
+        item.innerHTML = `
+            <div class="mem-content">
+                <div class="mem-summary">${escHtml(i.titulo)}</div>
+                <div class="mem-date">${escHtml(i.detalhe)}</div>
+            </div>`;
+        if (i.tipo) {
+            const btn = document.createElement('button');
+            btn.className = 'mem-delete';
+            btn.textContent = '✕';
+            btn.title = 'Esquecer';
+            btn.onclick = async () => {
+                await fetch(`${API_BASE}/personality/forget`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tipo: i.tipo, texto: i.texto }),
+                });
+                loadPersonality();
+            };
+            item.appendChild(btn);
+        }
+        feed.appendChild(item);
+    });
+}
+
+async function loadPersonality() {
+    try {
+        const p = await fetch(`${API_BASE}/personality`).then(r => r.json());
+        renderLearned('taste-feed', 'taste-badge', p.gostos.map(g => ({
+            titulo: `${g.assunto}: ${g.escolha}`,
+            detalhe: ORIGENS[g.origem] || '',
+            tipo: g.origem === 'dono' ? null : 'gosto',
+            texto: g.assunto,
+        })), 'Pergunte à Nina do que ela gosta');
+        renderLearned('fact-feed', 'fact-badge', p.fatos.map(f => ({
+            titulo: f, detalhe: '', tipo: 'fato', texto: f,
+        })), 'Ela ainda não aprendeu nada sobre você');
+    } catch (e) {
+        console.error('Personality error:', e);
+    }
+}
+
 // ── Tools Log ────────────────────────────────────
 function addToolLog(tool) {
     const empty = dom.toolFeed.querySelector('.empty');
@@ -1014,6 +1081,8 @@ setInterval(async () => {
 }, 5000);
 
 // ── Boot ─────────────────────────────────────────
+loadPersonality();
+setInterval(loadPersonality, 10000);
 loadInitialData();
 connectWebSocket();
 </script>

@@ -62,7 +62,7 @@ class MemoryManager:
             "embedding_model", "paraphrase-multilingual-MiniLM-L12-v2"
         )
         self.n_results: int = config_memory.get("n_results", 3)
-        self.summary_prompt: str = config_memory.get("summary_prompt", "").strip()
+        self.max_distance: float = config_memory.get("max_distance", 0.77)
 
         # Componentes carregados sob demanda
         self._client = None
@@ -103,6 +103,7 @@ class MemoryManager:
         logger.info(
             f"Carregando modelo de embeddings: {self.embedding_model_name}..."
         )
+        self._preferir_modelo_local(SentenceTransformerEmbeddingFunction.models)
         self._embedding_fn = SentenceTransformerEmbeddingFunction(
             model_name=self.embedding_model_name,
             device="cuda" if torch.cuda.is_available() else "cpu",
@@ -119,6 +120,27 @@ class MemoryManager:
             f"ChromaDB inicializado. "
             f"Coleção '{self.collection_name}': {total} memórias."
         )
+
+    def _preferir_modelo_local(self, carregados: Dict[str, Any]) -> None:
+        """Carrega o modelo já baixado sem consultar a internet.
+
+        A consulta não é necessária e, com a rede instável, atrasa a abertura
+        em mais de um minuto. Sem o modelo no disco, o ChromaDB o baixa.
+        """
+        if self.embedding_model_name in carregados:
+            return
+
+        import torch
+        from sentence_transformers import SentenceTransformer
+
+        try:
+            carregados[self.embedding_model_name] = SentenceTransformer(
+                self.embedding_model_name,
+                device="cuda" if torch.cuda.is_available() else "cpu",
+                local_files_only=True,
+            )
+        except Exception as erro:
+            logger.info("Modelo de embeddings ainda não baixado: %r", erro)
 
     def colecao_para_leitura(self) -> Optional[Any]:
         """Retorna a coleção sem carregar o modelo de embeddings (leve).
@@ -295,12 +317,16 @@ class MemoryManager:
             String formatada para injeção no prompt, ou string vazia
             se não houver memórias relevantes.
         """
-        memorias = self.search_memories(query)
+        memorias = [
+            m for m in self.search_memories_detailed(query) if m["distance"] <= self.max_distance
+        ]
 
         if not memorias:
             return ""
 
-        memorias_formatadas = " | ".join(memorias)
+        memorias_formatadas = " | ".join(
+            f"({m['metadata'].get('timestamp', '')[:10]}) {m['document']}" for m in memorias
+        )
         return f"[Memórias relevantes]: {memorias_formatadas}"
 
     def count(self) -> int:

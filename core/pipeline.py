@@ -9,17 +9,22 @@ Emite eventos para o dashboard em tempo real.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import threading
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from core.avatar.emotion import detect_emotion, separar_emocao
 from core.avatar.vtube import VTubeController
 from core.llm.client import NinaLLM
 from core.memory.manager import get_memory_manager
+from core.persona import aprendiz
+from core.persona.perfil import get_perfil
 from core.stt.microphone import MicrophoneCapture
 from core.stt.transcriber import WhisperTranscriber
+from core.tools import energia
+from core.tools.agenda import frase_de_aviso, get_agenda
 from core.tools.executor import ToolExecutor
 from core.tts.edge_synthesizer import EdgeTTSSynthesizer
 from core.tts.fala import Fala, Reprodutor, dividir_em_frases
@@ -32,6 +37,10 @@ logger = logging.getLogger(__name__)
 
 # Máximo de caracteres falados em uma resposta
 _LIMITE_DE_VOZ = 200
+
+# A memória é organizada a cada tantas trocas, ou após esta pausa em segundos
+_TROCAS_POR_VEZ = 4
+_PAUSA_PARA_APRENDER = 25.0
 
 
 def _truncar_para_voz(texto: str, limite: int = _LIMITE_DE_VOZ) -> str:
@@ -83,7 +92,15 @@ class NinaPipeline:
         self.tracker = LatencyTracker()
         self._parar = threading.Event()
 
+        self.perfil = get_perfil()
+        self.agenda = get_agenda()
+        # Conversas à espera de serem organizadas na memória
+        self._trocas: List[Tuple[str, str]] = []
+        self._aprendizado: Optional[asyncio.Task] = None
+        self._aprender_ja = asyncio.Event()
+
         self.llm.configurar_tools(self.tools.get_tools_for_gemini())
+        self.llm.contexto_extra = self.perfil.para_prompt
 
         self.avatar_enabled = self.config.get("avatar", {}).get("enabled", False)
         if self.avatar_enabled:
@@ -233,9 +250,79 @@ class NinaPipeline:
 
         return texto_usuario
 
+    def _anotar(self, usuario: str, resposta: str) -> None:
+        """Junta a troca às que esperam para ser organizadas na memória.
+
+        Organizar em grupos gasta menos pedidos do plano gratuito do Gemini. A
+        conversa em si continua no histórico do modelo enquanto isso.
+        """
+        self._trocas.append((usuario, resposta))
+        if self._aprendizado is None or self._aprendizado.done():
+            self._aprendizado = asyncio.create_task(self._aprender_depois())
+        if len(self._trocas) >= _TROCAS_POR_VEZ:
+            self._aprender_ja.set()
+
+    async def _aprender_depois(self) -> None:
+        """Espera juntar algumas trocas, ou uma pausa na conversa."""
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._aprender_ja.wait(), _PAUSA_PARA_APRENDER)
+        self._aprender_ja.clear()
+        await self._aprender()
+
+    async def _aprender(self) -> bool:
+        """Guarda gostos, fatos e acontecimentos das trocas anotadas.
+
+        Se o modelo não responder, elas ficam para a próxima vez.
+        """
+        trocas = list(self._trocas)
+        if not trocas:
+            return True
+        try:
+            hoje = datetime.now().strftime("%d/%m/%Y")
+            pedido = aprendiz.montar_pedido(self.perfil, trocas, hoje)
+            achados = await self.llm.extrair_json(pedido, aprendiz.ESQUEMA)
+            del self._trocas[: len(trocas)]
+            for acontecimento in await asyncio.to_thread(aprendiz.guardar, self.perfil, achados):
+                await asyncio.to_thread(
+                    self.memoria.save_conversation, *trocas[-1], acontecimento
+                )
+            return True
+        except Exception as exc:
+            logger.warning("Memoria nao organizada agora, tento de novo depois: %r", exc)
+            return False
+
+    async def _concluir_aprendizado(self) -> None:
+        """Ao encerrar, organiza o que faltou ou guarda a conversa como veio."""
+        if self._aprendizado is not None:
+            self._aprendizado.cancel()
+            await asyncio.wait([self._aprendizado])
+        if not self._trocas:
+            return
+        print("  Guardando o que foi conversado...")
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._aprender(), 5)
+        for usuario, resposta in self._trocas:
+            await asyncio.to_thread(self.memoria.save_conversation, usuario, resposta)
+        self._trocas.clear()
+
+    async def _avisar_lembretes(self) -> None:
+        """Fala os lembretes que venceram."""
+        for item in await asyncio.to_thread(self.agenda.retirar_vencidos):
+            frase = frase_de_aviso(item)
+            print(f"\n[{self._timestamp()}] ⏰ {frase}")
+            event_bus.set_state(NinaState.SPEAKING)
+            self.reprodutor.preparar()
+            await self._mostrar_emocao("surpresa", frase)
+            fala = await asyncio.to_thread(self._abrir_fala, frase)
+            await asyncio.to_thread(self._tocar, fala)
+        event_bus.set_state(NinaState.IDLE)
+
     async def processar_turno(self) -> Optional[str]:
         """Processa um turno completo do pipeline."""
         self.tracker.resetar()
+
+        if self.agenda.tem_vencido():
+            await self._avisar_lembretes()
 
         injected_msg = event_bus.pop_injected_message()
         if injected_msg:
@@ -247,10 +334,15 @@ class NinaPipeline:
             print(f"\n[{self._timestamp()}] Aguardando fala...")
             event_bus.set_state(NinaState.LISTENING)
             audio = await asyncio.to_thread(
-                self.microfone.gravar_com_vad, 30.0, self._deve_parar_de_ouvir
+                self.microfone.gravar_com_vad,
+                30.0,
+                self._deve_parar_de_ouvir,
+                self.agenda.tem_vencido,
             )
 
             if audio is None:
+                if self.agenda.tem_vencido():
+                    return None
                 print(f"[{self._timestamp()}] Nenhuma fala detectada.")
                 event_bus.set_state(NinaState.IDLE)
                 return None
@@ -271,6 +363,11 @@ class NinaPipeline:
                 return None
 
         print(f'[{self._timestamp()}] Voce: "{texto_usuario}"')
+        energia.novo_turno()
+        fala_do_usuario = texto_usuario
+        if energia.cancelar_se_pedido(fala_do_usuario):
+            print(f"[{self._timestamp()}] Desligamento cancelado.")
+            texto_usuario = f"[O desligamento do computador acabou de ser cancelado.]\n\n{texto_usuario}"
 
         if event_bus.forced_topic:
             topico = event_bus.forced_topic
@@ -287,8 +384,8 @@ class NinaPipeline:
         event_bus.set_state(NinaState.THINKING)
         resposta = await self._responder(texto_com_memoria)
 
-        print(f"[{self._timestamp()}] Salvando na memoria...")
-        await asyncio.to_thread(self.memoria.save_conversation, texto_usuario, resposta)
+        if self.memoria.enabled:
+            self._anotar(fala_do_usuario, resposta)
 
         latencies = {
             "STT": self.tracker.obter_latencia("STT"),
@@ -333,6 +430,7 @@ class NinaPipeline:
         finally:
             # Ctrl+C cancela esta tarefa; as threads de audio precisam do aviso.
             self.parar()
+            await self._concluir_aprendizado()
             if self.vtube:
                 await self.vtube.disconnect()
             event_bus.set_state(NinaState.IDLE)

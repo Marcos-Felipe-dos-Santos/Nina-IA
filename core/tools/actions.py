@@ -11,10 +11,12 @@ import os
 import subprocess
 import sys
 import webbrowser
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List
 
+from core.tools import energia
+from core.tools.agenda import get_agenda
 from core.utils.config_loader import carregar_config
 
 logger = logging.getLogger(__name__)
@@ -237,6 +239,123 @@ def list_notes() -> str:
     except Exception as e:
         logger.error(f"Erro ao listar notas: {e}")
         return f"Erro ao listar notas: {e}"
+
+
+def schedule_reminder(
+    text: str, when: str = "", in_minutes: int = 0, repeat: str = "nunca"
+) -> str:
+    """Agenda um lembrete, que a Nina fala em voz alta na hora marcada.
+
+    Args:
+        text: O que lembrar, escrito para o usuário ouvir, por exemplo:
+              'tirar o bolo do forno'.
+        when: Data e hora local no formato 'AAAA-MM-DD HH:MM', quando o usuário
+              disser um horário ou um dia.
+        in_minutes: Daqui a quantos minutos, quando o usuário disser 'daqui a
+              10 minutos' ou 'em duas horas'. Nesse caso deixe when vazio.
+        repeat: 'nunca', 'diario' ou 'semanal'.
+
+    Returns:
+        Confirmação com a data marcada, ou o motivo de não ter agendado.
+    """
+    agora = datetime.now()
+    if in_minutes > 0:
+        quando = agora + timedelta(minutes=in_minutes)
+    else:
+        try:
+            quando = datetime.fromisoformat(when.strip()).replace(tzinfo=None)
+        except ValueError:
+            return "NÃO AGENDADO: data inválida. Use o formato AAAA-MM-DD HH:MM."
+        # "Meia-noite e dez" dito às 23h50 costuma vir com a data de hoje
+        if agora - timedelta(days=1) < quando < agora - timedelta(minutes=1):
+            quando += timedelta(days=1)
+    if repeat not in ("nunca", "diario", "semanal"):
+        return "NÃO AGENDADO: repetição inválida. Use 'nunca', 'diario' ou 'semanal'."
+    if not text.strip():
+        return "NÃO AGENDADO: falta dizer o que lembrar."
+    if quando < agora - timedelta(minutes=1):
+        return f"NÃO AGENDADO: {quando:%d/%m/%Y %H:%M} já passou. Confira a data com o usuário."
+
+    get_agenda().agendar(text, quando, repeat)
+    repeticao = {"diario": ", todo dia", "semanal": ", toda semana"}.get(repeat, "")
+    return f"Lembrete marcado para {quando:%d/%m/%Y às %H:%M}{repeticao}: {text}"
+
+
+def list_reminders() -> str:
+    """Lista os lembretes marcados, com o código de cada um.
+
+    Returns:
+        Texto com os lembretes, ou aviso de que não há nenhum.
+    """
+    itens = get_agenda().listar()
+    if not itens:
+        return "Nenhum lembrete marcado."
+    return "\n".join(
+        f"[{i['id']}] {datetime.fromisoformat(i['quando']):%d/%m/%Y %H:%M}: {i['texto']}"
+        + ("" if i["repetir"] == "nunca" else f" ({i['repetir']})")
+        for i in itens
+    )
+
+
+def cancel_reminder(reminder_id: str) -> str:
+    """Cancela um lembrete.
+
+    Args:
+        reminder_id: Código do lembrete, obtido com list_reminders.
+
+    Returns:
+        Confirmação, ou aviso de que o código não existe.
+    """
+    item = get_agenda().cancelar(reminder_id.strip().strip("[]"))
+    if item is None:
+        return "Não achei esse lembrete. Use list_reminders para ver os códigos."
+    return f"Lembrete cancelado: {item['texto']}"
+
+
+def request_power_action(action: str, minutes: int = 0) -> str:
+    """Pede para desligar ou reiniciar o computador. Não executa: depois de
+    chamar, pergunte ao usuário se ele confirma e espere a resposta.
+
+    Args:
+        action: 'desligar' ou 'reiniciar'.
+        minutes: Daqui a quantos minutos. Use 0 para agora.
+
+    Returns:
+        A pergunta de confirmação a fazer.
+    """
+    return energia.pedir(action.strip().lower(), minutes)
+
+
+def confirm_power_action() -> str:
+    """Confirma o desligamento ou reinício pedido antes. Use só se o usuário
+    acabou de responder que sim.
+
+    Returns:
+        Em quanto tempo vai acontecer, ou por que não foi confirmado.
+    """
+    return energia.confirmar()
+
+
+def cancel_power_action() -> str:
+    """Cancela o desligamento ou reinício pedido ou em contagem.
+
+    Returns:
+        Confirmação do cancelamento.
+    """
+    return energia.cancelar()
+
+
+def lock_screen() -> str:
+    """Bloqueia a tela do computador. Nada é fechado.
+
+    Returns:
+        Confirmação, ou aviso de que não funcionou.
+    """
+    if sys.platform != "win32":
+        return "Isso só funciona no Windows."
+    import ctypes
+
+    return "Tela bloqueada." if ctypes.windll.user32.LockWorkStation() else "Não consegui bloquear a tela."
 
 
 def look_at_screen() -> str:

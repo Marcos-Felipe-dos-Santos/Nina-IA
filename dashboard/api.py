@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import threading
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -47,6 +47,13 @@ class ForceTopicRequest(BaseModel):
     """Payload JSON para injecao de topico forcado."""
 
     topic: str
+
+
+class ForgetRequest(BaseModel):
+    """Payload JSON para esquecer algo aprendido."""
+
+    tipo: Literal["gosto", "fato"]
+    texto: str
 
 
 def create_app() -> FastAPI:
@@ -139,6 +146,21 @@ def create_app() -> FastAPI:
         except Exception as exc:
             logger.error("Erro ao deletar memoria: %s", exc)
             return {"status": "error", "error": str(exc)}
+
+    @app.get("/personality")
+    def get_personality() -> Dict[str, Any]:
+        """Retorna os gostos da Nina e o que ela sabe sobre o usuario."""
+        from core.persona.perfil import get_perfil
+
+        perfil = get_perfil()
+        return {"gostos": perfil.gostos(), "fatos": perfil.fatos()}
+
+    @app.post("/personality/forget")
+    def forget(req: ForgetRequest) -> Dict[str, Any]:
+        """Apaga um gosto inventado ou um fato aprendido."""
+        from core.persona.perfil import get_perfil
+
+        return {"deleted": get_perfil().esquecer(req.tipo, req.texto)}
 
     @app.get("/metrics")
     async def get_metrics() -> Dict[str, Any]:

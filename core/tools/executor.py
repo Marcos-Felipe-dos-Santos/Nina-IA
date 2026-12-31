@@ -104,6 +104,59 @@ class ToolExecutor:
             parameters={},
         )
 
+        self.registry.register(
+            name="schedule_reminder",
+            description="Agenda um lembrete falado na hora marcada",
+            function=actions.schedule_reminder,
+            parameters={
+                "text": {"type": "string", "description": "O que lembrar"},
+                "when": {"type": "string", "description": "AAAA-MM-DD HH:MM"},
+                "in_minutes": {"type": "integer", "description": "Daqui a quantos minutos"},
+                "repeat": {"type": "string", "description": "nunca, diario ou semanal"},
+            },
+        )
+
+        self.registry.register(
+            name="list_reminders",
+            description="Lista os lembretes marcados",
+            function=actions.list_reminders,
+        )
+
+        self.registry.register(
+            name="cancel_reminder",
+            description="Cancela um lembrete pelo código",
+            function=actions.cancel_reminder,
+            parameters={"reminder_id": {"type": "string", "description": "Código do lembrete"}},
+        )
+
+        self.registry.register(
+            name="request_power_action",
+            description="Pede confirmação para desligar ou reiniciar o computador",
+            function=actions.request_power_action,
+            parameters={
+                "action": {"type": "string", "description": "desligar ou reiniciar"},
+                "minutes": {"type": "integer", "description": "Daqui a quantos minutos"},
+            },
+        )
+
+        self.registry.register(
+            name="confirm_power_action",
+            description="Confirma o desligamento ou reinício pedido antes",
+            function=actions.confirm_power_action,
+        )
+
+        self.registry.register(
+            name="cancel_power_action",
+            description="Cancela o desligamento ou reinício",
+            function=actions.cancel_power_action,
+        )
+
+        self.registry.register(
+            name="lock_screen",
+            description="Bloqueia a tela do computador",
+            function=actions.lock_screen,
+        )
+
     def get_tools_for_gemini(self) -> List[Callable]:
         """Retorna lista de funções Python para o Gemini function calling.
 

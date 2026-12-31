@@ -166,17 +166,19 @@ def test_microfone_para_quando_pedido_e_no_timeout():
 # ── Encerramento ──────────────────────────────────────────────
 
 
-def test_ctrl_c_encerra_o_pipeline():
+def test_ctrl_c_encerra_o_pipeline(tmp_path):
     from core.pipeline import NinaPipeline
+    from core.tools.agenda import Agenda
 
     pipeline = object.__new__(NinaPipeline)
     pipeline.__dict__.update(
         memoria=MagicMock(enabled=False), llm=MagicMock(aquecer=AsyncMock()), tools=MagicMock(),
         tracker=MagicMock(), sintetizador=MagicMock(), reprodutor=MagicMock(), transcritor=MagicMock(),
         microfone=MagicMock(), vtube=None, avatar_enabled=False, _parar=threading.Event(),
+        agenda=Agenda(tmp_path / "agenda.json"), _trocas=[], _aprendizado=None,
     )
 
-    def ouvir(_timeout, deve_parar):
+    def ouvir(_timeout, deve_parar, _parar_se_calado):
         while not deve_parar():
             time.sleep(0.01)
 

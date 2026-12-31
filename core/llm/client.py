@@ -7,6 +7,7 @@ Suporta streaming, histórico de conversa, retry automático e function calling.
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 from datetime import datetime
@@ -81,6 +82,9 @@ class NinaLLM:
             os.environ.get("GEMINI_API_KEY", "")
             or config_llm.get("api_key", "")
         )
+
+        # Personalidade e fatos do usuário, relidos a cada pedido
+        self.contexto_extra: Optional[Callable[[], str]] = None
 
         # Histórico de conversa: lista de dicts {"role": ..., "content": ...}
         self._historico: List[Dict[str, str]] = []
@@ -188,6 +192,50 @@ class NinaLLM:
                 f"Histórico truncado: removidas {excesso} mensagens antigas."
             )
 
+    def _instrucao(self) -> str:
+        """Junta o system prompt com a personalidade."""
+        extra = self.contexto_extra() if self.contexto_extra else ""
+        return f"{self.system_prompt}\n\n{extra}".strip()
+
+    async def extrair_json(self, pedido: str, esquema: Dict[str, Any]) -> Dict[str, Any]:
+        """Faz um pedido fora da conversa e devolve a resposta em JSON.
+
+        Raises:
+            Exception: Se nenhum modelo responder com um JSON válido.
+        """
+        if self.provider == "ollama":
+            import ollama
+
+            resposta = await ollama.AsyncClient(host=self.ollama_url).chat(
+                model=self.model,
+                messages=[{"role": "user", "content": pedido}],
+                format=esquema,
+                options={"temperature": 0},
+            )
+            return json.loads(resposta["message"]["content"])
+
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            temperature=0,
+            response_mime_type="application/json",
+            response_json_schema=esquema,
+            http_options=types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
+        )
+        cliente = self._inicializar_client()
+        modelos = [m for m in (self.gemini_fallback_model, self.model) if m]
+        for restantes, modelo in enumerate(modelos, 1 - len(modelos)):
+            try:
+                resposta = await cliente.aio.models.generate_content(
+                    model=modelo, contents=pedido, config=config
+                )
+                return json.loads(resposta.text)
+            except Exception as erro:
+                if restantes == 0:
+                    raise
+                logger.info("Extração com %s falhou: %r", modelo, erro)
+        raise RuntimeError("nenhum modelo configurado")
+
     def _construir_config(self) -> Any:
         """Constrói a configuração de geração incluindo tools se disponíveis.
 
@@ -198,7 +246,7 @@ class NinaLLM:
 
         config_params = {
             # Com a hora aqui, perguntas simples dispensam uma ferramenta.
-            "system_instruction": f"{self.system_prompt}\nAgora: {_agora()}.".strip(),
+            "system_instruction": f"{self._instrucao()}\nAgora: {_agora()}. Responda data e hora direto, sem ferramenta.".strip(),
             "temperature": self.temperature,
             "max_output_tokens": self.max_tokens,
             "http_options": types.HttpOptions(timeout=int(self.timeout_seconds * 1000)),
@@ -411,8 +459,8 @@ class NinaLLM:
         logger.info(f"Enviando ao Ollama ({self.model})...")
         
         messages = []
-        if self.system_prompt:
-            messages.append({"role": "system", "content": self.system_prompt})
+        if instrucao := self._instrucao():
+            messages.append({"role": "system", "content": f"{instrucao}\nAgora: {_agora()}."})
             
         for msg in self._historico:
             # model is 'assistant' in ollama

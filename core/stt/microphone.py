@@ -101,6 +101,7 @@ class MicrophoneCapture:
         self,
         timeout_segundos: float = 30.0,
         deve_parar: Optional[Callable[[], bool]] = None,
+        parar_se_calado: Optional[Callable[[], bool]] = None,
     ) -> Optional[np.ndarray]:
         """Grava do microfone com detecção automática de fala via VAD.
 
@@ -111,6 +112,8 @@ class MicrophoneCapture:
             timeout_segundos: Tempo máximo de espera até a fala começar.
             deve_parar: Função consultada a cada frame; True interrompe a
                 escuta e descarta o áudio.
+            parar_se_calado: Como deve_parar, mas espera a fala em andamento
+                terminar.
 
         Returns:
             Array numpy float32 com o áudio da fala, ou None se não houver fala.
@@ -151,6 +154,8 @@ class MicrophoneCapture:
                         fala = [*anteriores, frame]
                         print("🗣️  Fala detectada!")
                     else:
+                        if parar_se_calado is not None and parar_se_calado():
+                            return None
                         anteriores.append(frame)
                         espera += 1
                         if espera >= max_espera:

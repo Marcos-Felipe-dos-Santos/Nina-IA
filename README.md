@@ -40,6 +40,8 @@
 | 🔧 Tool Calling | Native function calling for AI Agent actions | ✅ |
 | 💻 System Mastery | Opens apps, web searches, checks time/date | ✅ |
 | 📝 Note Taking | Create & list local notes | ✅ |
+| 🎭 Personality | Tastes you set in `personalidade.yaml`; she picks and remembers the rest | ✅ |
+| ⏰ Reminders & Power | Spoken reminders; shutdown, restart and lock screen | ✅ |
 | 👁️ Screen Vision | mss capture + Gemini Vision (multimodal) | ✅ |
 | 🌐 Real-time Dashboard | FastAPI + WebSocket + Vanilla JS + CSS | ✅ |
 
@@ -134,7 +136,16 @@ LLM_PROVIDER=gemini # ou altere para "ollama" para modo Offline
 ### 4. Configuration (`config.yaml`)
 Para alterar as propriedades do sistema e comportamentos da Nina, use o `config.yaml`. (O main usa esse arquivo para orquestrar dependências, ex: `small` no STT, `llama3` no Ollama, compressão do Print de Tela, etc).
 
-### 5. Running
+### 5. Personalidade (`personalidade.yaml`)
+Escreva os gostos que você quer definir, no formato `assunto: escolha`. O que faltar, a Nina escolhe quando alguém perguntar, combinando com o resto, e guarda em `data/perfil.json`. Ela também guarda ali o que aprende sobre você. O painel mostra tudo e permite apagar o que ela aprendeu.
+
+A cada quatro falas, ou depois de uma pausa, a Nina faz um pedido extra ao modelo para separar o que vale lembrar.
+
+### 6. Lembretes e desligamento
+- "Me lembra de tirar o bolo do forno daqui a 20 minutos", "todo dia às nove me lembra de tomar água". A Nina precisa estar aberta para avisar; o que vencer com ela fechada é avisado ao abrir.
+- "Desliga o computador" sempre pede confirmação e espera 30 segundos. Dizer "cancela" ou "não" nesse tempo interrompe.
+
+### 7. Running
 ```bash
 python main.py
 ```
@@ -174,7 +185,8 @@ A Nina abre o avatar sem fundo, por cima das outras janelas, e os cliques passam
 
 - [x] Pipeline de voz completo (STT → LLM → TTS)
 - [x] Memória de longo prazo com RAG (ChromaDB)
-- [x] Agente com 6 tools (function calling)
+- [x] Agente com tools (function calling)
+- [x] Personalidade própria, lembretes e desligamento com confirmação
 - [x] Visão de tela multimodal (Gemini Vision)
 - [x] Dashboard web em tempo real (FastAPI + WebSocket)
 - [x] Modo offline 100% local (Ollama + Llama 3)
